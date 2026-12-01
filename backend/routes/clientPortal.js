@@ -206,6 +206,7 @@ module.exports = async function(api, opts) {
 
     const r = await pool.query(
       `SELECT p.id, p.name, p.status, p.start_date, p.end_date, p.city, p.is_destination, p.lead_id,
+              p.quote_group_id, p.quote_version_id, p.proposal_snapshot_id,
               l.phone_primary, l.email, l.instagram,
               l.bride_name, l.bride_phone_primary, l.bride_phone_secondary, l.bride_email, l.bride_instagram,
               l.groom_name, l.groom_phone_primary, l.groom_phone_secondary, l.groom_email, l.groom_instagram
@@ -615,6 +616,14 @@ module.exports = async function(api, opts) {
       req.log.error(gErr)
     }
 
+    // Resolve client-facing agreement state (active signed/accepted version + any sent revision)
+    let agreement = null
+    try {
+      agreement = await resolveClientAgreement(pool, project)
+    } catch (agErr) {
+      req.log.error(agErr)
+    }
+
     return {
       success: true,
       locked: false,
@@ -626,7 +635,8 @@ module.exports = async function(api, opts) {
         invoice,
         signed_pricing: signedPricing,
         gallery,
-        onboarding
+        onboarding,
+        agreement
       }
     }
   })
@@ -1298,9 +1308,188 @@ module.exports = async function(api, opts) {
     }
   })
 
+  // GET /client-portal/:slug/agreement-pdf
+  // Passcode-protected agreement PDF download for the active signed version
+  api.get('/client-portal/:slug/agreement-pdf', async (req, reply) => {
+    const { slug } = req.params
+    const r = await pool.query(
+      `SELECT id, name, quote_group_id, quote_version_id, proposal_snapshot_id FROM projects WHERE slug = $1`,
+      [slug]
+    )
+    if (r.rows.length === 0) {
+      return reply.code(404).send({ error: 'Portal not found' })
+    }
+    const project = r.rows[0]
+
+    let authorized = false
+    const clientCookie = req.cookies.mv_client_auth
+    if (clientCookie) {
+      try {
+        const decoded = req.server.jwt.verify(clientCookie)
+        if (decoded && decoded.projectId === project.id) {
+          authorized = true
+        }
+      } catch (err) {}
+    }
+    if (!authorized && typeof getAuthFromRequest === 'function') {
+      const adminAuth = getAuthFromRequest(req)
+      if (adminAuth) authorized = true
+    }
+    if (!authorized) {
+      return reply.code(401).send({ error: 'Unauthorized' })
+    }
+
+    const agreement = await resolveClientAgreement(pool, project)
+    if (!agreement?.active?.proposalToken || !agreement.active.isSigned) {
+      return reply.code(404).send({ error: 'Signed agreement not found' })
+    }
+
+    const { generateAgreementPdf } = require('../modules/quotation/agreement-pdf')
+    await generateAgreementPdf(agreement.active.proposalToken, reply)
+  })
+
   // POST /client-portal/:slug/logout
   api.post('/client-portal/:slug/logout', async (req, reply) => {
     reply.clearCookie('mv_client_auth', { path: '/' })
     return { success: true }
   })
+}
+
+module.exports.resolveClientAgreement = resolveClientAgreement
+
+/**
+ * Resolves the client-visible agreement state for a project:
+ * - Only exposes the latest ACCEPTED version (never superseded history or internal drafts)
+ * - Flags if an ACCEPTED version is paid/confirmed but not yet digitally signed
+ * - Exposes a separate pendingRevision only when a newer version is SENT / ADVANCE_AWAITING
+ */
+async function resolveClientAgreement(pool, project) {
+  let quoteGroupId = project.quote_group_id || null
+
+  if (!quoteGroupId && project.quote_version_id) {
+    const qvRes = await pool.query(
+      `SELECT quote_group_id FROM quote_versions WHERE id = $1`,
+      [project.quote_version_id]
+    )
+    quoteGroupId = qvRes.rows[0]?.quote_group_id || null
+  }
+
+  if (!quoteGroupId && project.proposal_snapshot_id) {
+    const snapRes = await pool.query(
+      `SELECT qv.quote_group_id
+       FROM proposal_snapshots ps
+       JOIN quote_versions qv ON qv.id = ps.quote_version_id
+       WHERE ps.id = $1`,
+      [project.proposal_snapshot_id]
+    )
+    quoteGroupId = snapRes.rows[0]?.quote_group_id || null
+  }
+
+  if (!quoteGroupId) return null
+
+  const versionsRes = await pool.query(
+    `SELECT qv.id, qv.version_number, qv.status, qv.calculated_price, qv.sales_override_price, qv.draft_data_json,
+            ps.id AS snapshot_id, ps.proposal_token, ps.snapshot_json
+     FROM quote_versions qv
+     LEFT JOIN LATERAL (
+       SELECT id, proposal_token, snapshot_json
+       FROM proposal_snapshots
+       WHERE quote_version_id = qv.id
+       ORDER BY created_at DESC
+       LIMIT 1
+     ) ps ON true
+     WHERE qv.quote_group_id = $1
+     ORDER BY qv.version_number DESC`,
+    [quoteGroupId]
+  )
+
+  const versions = versionsRes.rows
+  if (versions.length === 0) return null
+
+  const activeAccepted = versions.find(v => v.status === 'ACCEPTED') || null
+  const activeVersionNumber = activeAccepted ? Number(activeAccepted.version_number) : 0
+
+  // Only surface newer revisions that have actually been sent to the client
+  const pendingRevision = versions.find(
+    v =>
+      ['SENT', 'ADVANCE_AWAITING'].includes(v.status) &&
+      Number(v.version_number) > activeVersionNumber &&
+      Boolean(v.proposal_token)
+  ) || null
+
+  if (!activeAccepted && !pendingRevision) return null
+
+  let active = null
+  if (activeAccepted) {
+    let snapJson = activeAccepted.snapshot_json || {}
+    if (typeof snapJson === 'string') {
+      try { snapJson = JSON.parse(snapJson) } catch { snapJson = {} }
+    }
+    let liveDraft = activeAccepted.draft_data_json || {}
+    if (typeof liveDraft === 'string') {
+      try { liveDraft = JSON.parse(liveDraft) } catch { liveDraft = {} }
+    }
+
+    const mergedDraft = { ...(snapJson?.draftData || {}), ...liveDraft }
+    const isSigned = Boolean(
+      mergedDraft.agreementSignedAt ||
+      mergedDraft.signatureImage ||
+      mergedDraft.signatureImageDark
+    )
+
+    // Strip internal sales-only fields before sending to the client portal
+    const sanitizedDraft = {
+      hero: mergedDraft.hero || {},
+      brideName: mergedDraft.brideName,
+      groomName: mergedDraft.groomName,
+      leadName: mergedDraft.leadName,
+      coupleNames: mergedDraft.coupleNames,
+      events: Array.isArray(mergedDraft.events) ? mergedDraft.events : [],
+      tiers: Array.isArray(mergedDraft.tiers) ? mergedDraft.tiers : [],
+      pricingItems: Array.isArray(mergedDraft.pricingItems) ? mergedDraft.pricingItems : [],
+      paymentSchedule: Array.isArray(mergedDraft.paymentSchedule) ? mergedDraft.paymentSchedule : [],
+      selectedTierId: mergedDraft.selectedTierId,
+      pricingMode: mergedDraft.pricingMode,
+      agreementTerms: mergedDraft.agreementTerms,
+      agreementTermsVersion: mergedDraft.agreementTermsVersion,
+      agreementSignedAt: mergedDraft.agreementSignedAt,
+      signatureName: mergedDraft.signatureName,
+      signatureImage: mergedDraft.signatureImage,
+      signatureImageDark: mergedDraft.signatureImageDark,
+    }
+
+    const effectivePrice = Number(
+      activeAccepted.sales_override_price ??
+      activeAccepted.calculated_price ??
+      snapJson?.effectivePrice ??
+      0
+    )
+
+    active = {
+      versionNumber: Number(activeAccepted.version_number),
+      isSigned,
+      signedAt: mergedDraft.agreementSignedAt || null,
+      termsVersion: mergedDraft.agreementTermsVersion || null,
+      proposalToken: activeAccepted.proposal_token || null,
+      effectivePrice,
+      selectedTierId: mergedDraft.selectedTierId || null,
+      draftData: sanitizedDraft,
+      snapshot: {
+        status: activeAccepted.status,
+        effectivePrice,
+        quoteTitle: snapJson?.quoteTitle || project.name,
+      },
+    }
+  }
+
+  return {
+    active,
+    pendingRevision: pendingRevision
+      ? {
+          versionNumber: Number(pendingRevision.version_number),
+          status: pendingRevision.status,
+          proposalToken: pendingRevision.proposal_token,
+        }
+      : null,
+  }
 }

@@ -235,6 +235,21 @@ module.exports = async function(api, opts) {
     )
     const sortedEvents = sortProjectEvents(eventsRes.rows)
 
+    // Agreed team per event (resolved from active non-superseded quote -> operational_roles)
+    let operationalRoles = []
+    let eventsWithAgreed = sortedEvents
+    try {
+      const { getAgreedTeamByEvent } = require('../utils/getAgreedTeamByEvent')
+      const { agreedByEventId, operationalRoles: opRoles } = await getAgreedTeamByEvent(project, sortedEvents, pool)
+      operationalRoles = opRoles
+      eventsWithAgreed = sortedEvents.map(ev => ({
+        ...ev,
+        agreed_team: agreedByEventId.has(ev.id) ? agreedByEventId.get(ev.id) : null
+      }))
+    } catch (agreedErr) {
+      req.log.error('Failed to resolve agreed team for project:', agreedErr)
+    }
+
     // Team assignments (grouped by event)
     const eventIds = sortedEvents.map(e => e.id)
     let teamAssignments = []
@@ -294,8 +309,9 @@ module.exports = async function(api, opts) {
       success: true,
       data: {
         project,
-        events: sortedEvents,
+        events: eventsWithAgreed,
         team_assignments: teamAssignments,
+        operational_roles: operationalRoles,
         deliverables: delRes.rows,
         checklist: checkRes.rows,
         invoice,
@@ -639,28 +655,65 @@ module.exports = async function(api, opts) {
       return reply.code(400).send({ error: 'user_id and role are required' })
     }
 
-    const validRoles = ['photographer', 'cinematographer', 'drone', 'editor', 'album_designer']
-    if (!validRoles.includes(role)) {
-      return reply.code(400).send({ error: `Invalid role. Must be one of: ${validRoles.join(', ')}` })
-    }
-
-    // Verify event exists
+    // Verify event + parent project
     const evCheck = await pool.query(
-      `SELECT id FROM project_events WHERE id = $1`,
+      `SELECT pe.id, pe.project_id, pe.lead_event_id, pe.event_type, pe.event_date,
+              p.lead_id, p.quote_group_id, p.quote_version_id
+       FROM project_events pe
+       JOIN projects p ON p.id = pe.project_id
+       WHERE pe.id = $1`,
       [eventId]
     )
     if (!evCheck.rows.length) {
       return reply.code(404).send({ error: 'Project event not found' })
+    }
+    const evRow = evCheck.rows[0]
+    const projectStub = {
+      id: evRow.project_id,
+      lead_id: evRow.lead_id,
+      quote_group_id: evRow.quote_group_id,
+      quote_version_id: evRow.quote_version_id,
+    }
+
+    const { getAgreedTeamByEvent } = require('../utils/getAgreedTeamByEvent')
+    const { agreedByEventId, operationalRoles } = await getAgreedTeamByEvent(projectStub, [evRow], pool)
+    const agreedTeam = agreedByEventId.get(evRow.id) ?? null
+    const requestedRole = String(role).trim()
+    let canonicalRole = requestedRole
+
+    if (Array.isArray(agreedTeam)) {
+      const agreedEntry = agreedTeam.find(a => a.role.toLowerCase() === requestedRole.toLowerCase())
+      if (!agreedEntry) {
+        return reply.code(400).send({ error: `Role "${requestedRole}" is not in the agreed team for this event.` })
+      }
+      canonicalRole = agreedEntry.role
+
+      const countRes = await pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM project_team_assignments WHERE project_event_id = $1 AND LOWER(role) = LOWER($2)`,
+        [eventId, canonicalRole]
+      )
+      const currentCount = countRes.rows[0]?.cnt || 0
+      if (currentCount >= agreedEntry.quantity) {
+        return reply.code(400).send({ error: `All ${agreedEntry.quantity} agreed slot(s) for "${canonicalRole}" are already assigned.` })
+      }
+    } else {
+      const legacyRoles = ['photographer', 'cinematographer', 'drone', 'editor', 'album_designer']
+      const opMatch = operationalRoles.find(r => r.name.toLowerCase() === requestedRole.toLowerCase())
+      if (opMatch) {
+        canonicalRole = opMatch.name
+      } else if (!legacyRoles.includes(requestedRole)) {
+        return reply.code(400).send({ error: `Invalid role "${requestedRole}".` })
+      }
     }
 
     const r = await pool.query(
       `INSERT INTO project_team_assignments (project_event_id, user_id, role, call_time, wrap_time, notes)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING *`,
-      [eventId, user_id, role, call_time || null, wrap_time || null, notes || null]
+      [eventId, user_id, canonicalRole, call_time || null, wrap_time || null, notes || null]
     )
 
-    console.log(`[projects] Assigned user ${user_id} as ${role} to event ${eventId}`)
+    console.log(`[projects] Assigned user ${user_id} as ${canonicalRole} to event ${eventId}`)
     return { success: true, data: r.rows[0] }
   })
 

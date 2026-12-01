@@ -57,6 +57,20 @@ export interface OnboardingProfilesAdminData {
   isFullyCompleted: boolean
 }
 
+export interface AgreedTeamRole {
+  role: string
+  operationalRoleId?: number | null
+  operationalRoleCategory?: string | null
+  quantity: number
+}
+
+export interface OperationalRoleOption {
+  id: number
+  category: string
+  name: string
+  active: boolean
+}
+
 export interface ProjectEvent {
   id: string
   project_id: string
@@ -72,6 +86,7 @@ export interface ProjectEvent {
   notes: string | null
   created_at: string
   is_verified: boolean
+  agreed_team?: AgreedTeamRole[] | null
 }
 
 export interface TeamAssignment {
@@ -159,6 +174,7 @@ export interface ProjectDetailData {
   project: Project
   events: ProjectEvent[]
   team_assignments: TeamAssignment[]
+  operational_roles?: OperationalRoleOption[]
   deliverables: Deliverable[]
   checklist: ChecklistItem[]
   invoice: Invoice | null
@@ -168,6 +184,11 @@ export interface UserOption {
   id: number
   name: string
   nickname: string | null
+  operational_role_id?: number | null
+  operational_role_name?: string | null
+  operational_role_category?: string | null
+  crew_type?: string | null
+  is_active?: boolean
 }
 
 export const STATUS_COLORS: Record<string, string> = {

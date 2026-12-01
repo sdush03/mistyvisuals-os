@@ -39,6 +39,8 @@ export default function ProjectDetailPage() {
   const [authed, setAuthed] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [assignEventId, setAssignEventId] = useState<string | null>(null)
+  const [assignInitialRole, setAssignInitialRole] = useState<string | null>(null)
+  const [removingAssignmentId, setRemovingAssignmentId] = useState<string | null>(null)
   const [editingEvent, setEditingEvent] = useState<ProjectEvent | null>(null)
 
   const [localSlug, setLocalSlug] = useState('')
@@ -208,6 +210,21 @@ export default function ProjectDetailPage() {
   const deliverables = detail?.deliverables || []
   const checklist = detail?.checklist || []
   const invoice = detail?.invoice
+
+  const handleRemoveAssignment = async (eventId: string, assignmentId: string) => {
+    setRemovingAssignmentId(assignmentId)
+    try {
+      const res = await fetch(`/api/projects/events/${eventId}/assignments/${assignmentId}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      })
+      if (res.ok) await mutate()
+    } catch {
+      // keep existing state on network error
+    } finally {
+      setRemovingAssignmentId(null)
+    }
+  }
 
   // Group team assignments by event
   const teamByEvent = useMemo(() => {
@@ -1368,6 +1385,34 @@ export default function ProjectDetailPage() {
           <div className="space-y-3">
             {events.map(ev => {
               const team = teamByEvent.get(ev.id) || []
+              const agreedTeam = Array.isArray(ev.agreed_team) ? ev.agreed_team : null
+              const totalAgreed = agreedTeam ? agreedTeam.reduce((sum, r) => sum + r.quantity, 0) : null
+
+              // Pair each contracted slot with an existing assignment 1-to-1; collect any extra/legacy assignments
+              const usedAssignmentIds = new Set<string>()
+              const crewSlots: { key: string; role: string; assignment: TeamAssignment | null }[] = []
+              if (agreedTeam) {
+                agreedTeam.forEach(req => {
+                  const matching = team.filter(
+                    t => !usedAssignmentIds.has(t.id) && t.role.trim().toLowerCase() === req.role.trim().toLowerCase()
+                  )
+                  for (let i = 0; i < req.quantity; i++) {
+                    const assigned = matching[i] || null
+                    if (assigned) usedAssignmentIds.add(assigned.id)
+                    crewSlots.push({ key: `${req.role}-${i}`, role: req.role, assignment: assigned })
+                  }
+                })
+              }
+              const extraAssignments = agreedTeam
+                ? team.filter(t => !usedAssignmentIds.has(t.id))
+                : team
+
+              const filledCount = crewSlots.filter(s => s.assignment !== null).length
+              const allSlotsFilled = agreedTeam !== null && (totalAgreed === 0 || filledCount >= (totalAgreed ?? 0))
+              const crewSummary = agreedTeam && agreedTeam.length > 0
+                ? agreedTeam.map(r => `${r.quantity} ${r.quantity > 1 && !/s$/i.test(r.role) ? `${r.role}s` : r.role}`).join(' · ')
+                : null
+
               return (
                 <div key={ev.id} className="bg-[var(--surface)] rounded-xl border border-[var(--border)] p-4 md:p-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
@@ -1390,12 +1435,14 @@ export default function ProjectDetailPage() {
                         >
                           ✏️ Edit
                         </button>
-                        <button
-                          onClick={() => setAssignEventId(ev.id)}
-                          className="text-[11px] font-medium text-blue-400 hover:text-blue-300 transition cursor-pointer"
-                        >
-                          + Assign Team
-                        </button>
+                        {agreedTeam === null && (
+                          <button
+                            onClick={() => { setAssignInitialRole(null); setAssignEventId(ev.id) }}
+                            className="text-[11px] font-medium text-blue-400 hover:text-blue-300 transition cursor-pointer"
+                          >
+                            + Assign Crew
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1421,15 +1468,111 @@ export default function ProjectDetailPage() {
                     {ev.pax && <span>👥 {ev.pax} pax</span>}
                     {ev.slot && <span>🕐 {ev.slot}</span>}
                   </div>
-                  {/* Team chips */}
-                  <div className="flex flex-wrap gap-2 mt-3">
-                    {team.length === 0 ? (
-                      <span className="px-2 py-1 rounded-md text-[10px] font-bold uppercase bg-rose-500/15 text-rose-400 border border-rose-500/20">Unassigned</span>
-                    ) : team.map(t => (
-                      <span key={t.id} className="px-2 py-1 rounded-md text-[10px] bg-[var(--surface-strong)] text-neutral-400 border border-[var(--border)]">
-                        {t.user_nickname || t.user_name} · <span className="text-neutral-500">{t.role.replace(/_/g, ' ')}</span>
-                      </span>
-                    ))}
+                  {/* Crew Roster */}
+                  <div className="mt-3.5 pt-3 border-t border-[var(--border)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">Crew</span>
+                        {crewSummary ? (
+                          <span className="text-xs text-[var(--foreground)] font-medium">{crewSummary}</span>
+                        ) : agreedTeam !== null ? (
+                          <span className="text-xs text-neutral-500">No crew contracted in quote</span>
+                        ) : null}
+                      </div>
+                      {totalAgreed !== null && totalAgreed > 0 && (
+                        <span className={`text-[11px] font-medium tabular-nums ${
+                          allSlotsFilled ? 'text-emerald-400' : 'text-neutral-400'
+                        }`}>
+                          {filledCount} of {totalAgreed} assigned
+                        </span>
+                      )}
+                    </div>
+
+                    {(crewSlots.length > 0 || extraAssignments.length > 0) ? (
+                      <div className="rounded-lg border border-[var(--border)] divide-y divide-[var(--border)] bg-[var(--surface-muted)]/30">
+                        {crewSlots.map(slot => {
+                          const assigned = slot.assignment
+                          return (
+                            <div key={slot.key} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
+                              <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 min-w-0">
+                                <span className="text-[var(--foreground)] font-medium">{slot.role}</span>
+                                <span className="text-neutral-600">·</span>
+                                {assigned ? (
+                                  <span className="text-emerald-400 font-medium">
+                                    {assigned.user_nickname || assigned.user_name}
+                                  </span>
+                                ) : (
+                                  <span className="text-neutral-500">Unassigned</span>
+                                )}
+                                {assigned && (assigned.call_time || assigned.wrap_time) && (
+                                  <span className="text-[11px] text-neutral-500 tabular-nums">
+                                    ({assigned.call_time || '—'}{assigned.wrap_time ? ` – ${assigned.wrap_time}` : ''})
+                                  </span>
+                                )}
+                              </div>
+                              {project.can_edit !== false && (
+                                assigned ? (
+                                  <button
+                                    type="button"
+                                    disabled={removingAssignmentId === assigned.id}
+                                    onClick={() => handleRemoveAssignment(ev.id, assigned.id)}
+                                    aria-label={`Remove ${assigned.user_nickname || assigned.user_name}`}
+                                    className="text-neutral-500 hover:text-rose-400 disabled:opacity-40 transition p-1 cursor-pointer shrink-0"
+                                  >
+                                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                                    </svg>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => { setAssignInitialRole(slot.role); setAssignEventId(ev.id) }}
+                                    className="text-[11px] font-medium text-blue-400 hover:text-blue-300 transition cursor-pointer shrink-0"
+                                  >
+                                    + Assign
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          )
+                        })}
+
+                        {extraAssignments.map(t => (
+                          <div key={t.id} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
+                            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 min-w-0">
+                              <span className="text-[var(--foreground)] font-medium">{t.role.replace(/_/g, ' ')}</span>
+                              <span className="text-neutral-600">·</span>
+                              <span className="text-neutral-300 font-medium">{t.user_nickname || t.user_name}</span>
+                              {agreedTeam !== null && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                                  Outside current quote
+                                </span>
+                              )}
+                              {(t.call_time || t.wrap_time) && (
+                                <span className="text-[11px] text-neutral-500 tabular-nums">
+                                  ({t.call_time || '—'}{t.wrap_time ? ` – ${t.wrap_time}` : ''})
+                                </span>
+                              )}
+                            </div>
+                            {project.can_edit !== false && (
+                              <button
+                                type="button"
+                                disabled={removingAssignmentId === t.id}
+                                onClick={() => handleRemoveAssignment(ev.id, t.id)}
+                                aria-label={`Remove ${t.user_nickname || t.user_name}`}
+                                className="text-neutral-500 hover:text-rose-400 disabled:opacity-40 transition p-1 cursor-pointer shrink-0"
+                              >
+                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                                </svg>
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : agreedTeam === null ? (
+                      <p className="text-xs text-neutral-500">No crew assigned yet.</p>
+                    ) : null}
                   </div>
                 </div>
               )
@@ -1697,9 +1840,21 @@ export default function ProjectDetailPage() {
       )}
 
       {/* Assign Modal */}
-      {assignEventId && (
-        <AssignTeamModal eventId={assignEventId} onClose={() => setAssignEventId(null)} onSuccess={() => mutate()} />
-      )}
+      {assignEventId && (() => {
+        const targetEv = events.find(e => e.id === assignEventId)
+        return (
+          <AssignTeamModal
+            eventId={assignEventId}
+            eventLabel={targetEv?.event_type || 'Event'}
+            initialRole={assignInitialRole}
+            agreedTeam={targetEv?.agreed_team}
+            existingAssignments={teamByEvent.get(assignEventId) || []}
+            operationalRoles={detail?.operational_roles || []}
+            onClose={() => { setAssignEventId(null); setAssignInitialRole(null) }}
+            onSuccess={() => mutate()}
+          />
+        )
+      })()}
 
       {/* Edit Event Modal */}
       {editingEvent && (

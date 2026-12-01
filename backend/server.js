@@ -482,12 +482,17 @@ const apiRoutes = async function apiRoutes(api) {
          u.name,
          u.nickname,
          u.role AS legacy_role,
+         u.crew_type,
+         u.operational_role_id,
+         orole.name AS operational_role_name,
+         orole.category AS operational_role_category,
          u.is_active,
          COALESCE(array_remove(array_agg(r.key), NULL), '{}') as roles
        FROM users u
+       LEFT JOIN operational_roles orole ON orole.id = u.operational_role_id
        LEFT JOIN user_roles ur ON ur.user_id = u.id
        LEFT JOIN roles r ON r.id = ur.role_id
-       GROUP BY u.id, u.is_active
+       GROUP BY u.id, u.is_active, orole.name, orole.category
        ORDER BY u.name NULLS LAST, u.email ASC`
     )
     return r.rows.map(row => ({
@@ -496,6 +501,10 @@ const apiRoutes = async function apiRoutes(api) {
       name: row.name,
       nickname: row.nickname,
       role: row.legacy_role,
+      crew_type: row.crew_type,
+      operational_role_id: row.operational_role_id,
+      operational_role_name: row.operational_role_name,
+      operational_role_category: row.operational_role_category,
       is_active: row.is_active,
       roles: row.roles
     }))

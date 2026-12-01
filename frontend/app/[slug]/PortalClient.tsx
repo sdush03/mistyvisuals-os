@@ -10,6 +10,7 @@ import OnboardingSelection, { OnboardingState, OnboardingPerson } from '@/compon
 import OnboardingForm from '@/components/portal/OnboardingForm'
 import PortalCameraModal from '@/components/portal/PortalCameraModal'
 import OnboardingCropperModal from '@/components/portal/OnboardingCropperModal'
+import AgreementOverlay from '@/components/AgreementOverlay'
 
 const LOGO_BLACK_URL =
   process.env.NODE_ENV === 'production'
@@ -111,6 +112,30 @@ export interface GalleryData {
   partialPasscode?: string | null
 }
 
+interface ClientAgreementActive {
+  versionNumber: number
+  isSigned: boolean
+  signedAt: string | null
+  termsVersion: string | null
+  proposalToken: string | null
+  effectivePrice: number
+  selectedTierId: string | null
+  draftData: any
+  snapshot: {
+    effectivePrice: number
+    quoteTitle?: string
+  }
+}
+
+interface ClientAgreementState {
+  active: ClientAgreementActive | null
+  pendingRevision: {
+    versionNumber: number
+    status: string
+    proposalToken: string
+  } | null
+}
+
 interface ProjectData {
   project: {
     id: string
@@ -138,6 +163,7 @@ interface ProjectData {
   signed_pricing?: SignedPricing | null
   gallery?: GalleryData | null
   onboarding?: OnboardingState | null
+  agreement?: ClientAgreementState | null
 }
 
 const groupDeliverables = (items: ProjectDeliverable[]) => {
@@ -201,6 +227,7 @@ export default function PortalClient({ slug }: PortalClientProps) {
 
   // Edit details state
   const [isEditingDetails, setIsEditingDetails] = useState(false)
+  const [showAgreementModal, setShowAgreementModal] = useState(false)
   const [brideName, setBrideName] = useState('')
   const [bridePhone, setBridePhone] = useState('')
   const [bridePhoneSecondary, setBridePhoneSecondary] = useState('')
@@ -800,6 +827,53 @@ export default function PortalClient({ slug }: PortalClientProps) {
           </div>
         </section>
 
+        {/* Pending Agreement Signature Banner (only when current or newer version needs signing) */}
+        {projectData?.agreement?.active && !projectData.agreement.active.isSigned && (
+          <section className="bg-amber-50/80 border border-amber-300/70 rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-bold text-amber-800 uppercase tracking-widest bg-amber-100 px-2.5 py-0.5 rounded-full border border-amber-300/70 inline-block">
+                Signature Pending · v{projectData.agreement.active.versionNumber}
+              </span>
+              <h3 className="text-lg font-bold text-neutral-900">Sign Your Service Agreement</h3>
+              <p className="text-xs text-neutral-600 max-w-2xl">
+                Your booking is confirmed, but your service agreement has not been signed yet. Please review and sign it to complete your paperwork.
+              </p>
+            </div>
+            {projectData.agreement.active.proposalToken && (
+              <a
+                href={`/p/${projectData.agreement.active.proposalToken}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs font-bold bg-amber-600 text-white hover:bg-amber-700 transition shrink-0"
+              >
+                Review & Sign Agreement
+              </a>
+            )}
+          </section>
+        )}
+
+        {projectData?.agreement?.pendingRevision && (
+          <section className="bg-indigo-50/80 border border-indigo-200 rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-widest bg-indigo-100 px-2.5 py-0.5 rounded-full border border-indigo-200 inline-block">
+                Updated Agreement · v{projectData.agreement.pendingRevision.versionNumber}
+              </span>
+              <h3 className="text-lg font-bold text-neutral-900">Action Required: Sign Updated Agreement</h3>
+              <p className="text-xs text-neutral-600 max-w-2xl">
+                An updated version of your service agreement (v{projectData.agreement.pendingRevision.versionNumber}) has been shared for your review and signature.
+              </p>
+            </div>
+            <a
+              href={`/p/${projectData.agreement.pendingRevision.proposalToken}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 transition shrink-0"
+            >
+              Review & Sign v{projectData.agreement.pendingRevision.versionNumber}
+            </a>
+          </section>
+        )}
+
         {/* Your Wedding Vision Dashboard Card */}
         <section className="bg-white border border-neutral-200/60 rounded-3xl p-6 md:p-8 shadow-sm relative overflow-hidden transition-all duration-300">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
@@ -1299,6 +1373,58 @@ export default function PortalClient({ slug }: PortalClientProps) {
                         ))}
                       </div>
                     </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Service Agreement Section (shown when active version is signed) */}
+            {projectData?.agreement?.active?.isSigned && (
+              <div className="bg-white border border-neutral-200/50 rounded-3xl p-6 space-y-4 shadow-sm transition-all duration-300">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-lg font-bold text-neutral-900 flex items-center gap-2">
+                      <svg className="w-5 h-5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                      </svg>
+                      Service Agreement
+                    </h3>
+                    <p className="text-xs text-neutral-500 mt-1">
+                      Version {projectData.agreement.active.versionNumber}
+                      {projectData.agreement.active.signedAt
+                        ? ` · Signed ${new Date(projectData.agreement.active.signedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
+                        : ''}
+                    </p>
+                  </div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 shrink-0">
+                    Signed
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowAgreementModal(true)}
+                    className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-neutral-900 text-white hover:bg-neutral-800 transition cursor-pointer"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                    </svg>
+                    View Agreement
+                  </button>
+                  {projectData.agreement.active.proposalToken && (
+                    <a
+                      href={`/api/client-portal/${encodeURIComponent(slug)}/agreement-pdf`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-neutral-100 text-neutral-800 hover:bg-neutral-200 transition border border-neutral-200/80"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 10v6m0 0l-3-3m3 3l3-3M3 17v3a2 2 0 002 2h14a2 2 0 002-2v-3" />
+                      </svg>
+                      PDF
+                    </a>
                   )}
                 </div>
               </div>
@@ -1834,6 +1960,41 @@ export default function PortalClient({ slug }: PortalClientProps) {
           }
         }}
       />
+
+      {/* Read-only Signed Agreement Modal */}
+      {showAgreementModal && projectData?.agreement?.active && (
+        <div
+          className="fixed inset-0 z-50 bg-neutral-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowAgreementModal(false)}
+        >
+          <div
+            className="relative w-full max-w-2xl h-[88vh] rounded-3xl overflow-hidden shadow-2xl border border-neutral-800 bg-neutral-950"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setShowAgreementModal(false)}
+              aria-label="Close agreement"
+              className="absolute top-4 right-4 z-[10000] w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white/70 hover:text-white flex items-center justify-center transition cursor-pointer"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+            <AgreementOverlay
+              open={true}
+              onClose={() => setShowAgreementModal(false)}
+              onAcceptAndPay={() => {}}
+              snapshot={projectData.agreement.active.snapshot}
+              draftData={projectData.agreement.active.draftData || {}}
+              totalPrice={projectData.agreement.active.effectivePrice || 0}
+              selectedTierId={projectData.agreement.active.selectedTierId || undefined}
+              token={projectData.agreement.active.proposalToken || undefined}
+              readOnly={true}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }
