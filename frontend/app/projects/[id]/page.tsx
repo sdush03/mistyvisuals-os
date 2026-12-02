@@ -10,6 +10,7 @@ import EditProjectEventModal from '../components/EditProjectEventModal'
 import WeddingVisionReview from '../components/WeddingVisionReview'
 import ShareGalleryModal from '@/components/ShareGalleryModal'
 import { sortProjectEvents } from '@/lib/sortEvents'
+import { sortTeamRoles } from '@/lib/sortTeamRoles'
 import { getGoogleMapsUrl } from '@/lib/formatters'
 import type { ProjectDetailData, TeamAssignment, ChecklistItem, Deliverable, ProjectEvent } from '../components/types'
 import {
@@ -1384,22 +1385,34 @@ export default function ProjectDetailPage() {
         ) : (
           <div className="space-y-3">
             {events.map(ev => {
-              const team = teamByEvent.get(ev.id) || []
-              const agreedTeam = Array.isArray(ev.agreed_team) ? ev.agreed_team : null
+              const team = sortTeamRoles(teamByEvent.get(ev.id) || [], t => t.role)
+              const agreedTeam = Array.isArray(ev.agreed_team) ? sortTeamRoles(ev.agreed_team, r => r.role) : null
               const totalAgreed = agreedTeam ? agreedTeam.reduce((sum, r) => sum + r.quantity, 0) : null
 
               // Pair each contracted slot with an existing assignment 1-to-1; collect any extra/legacy assignments
               const usedAssignmentIds = new Set<string>()
               const crewSlots: { key: string; role: string; assignment: TeamAssignment | null }[] = []
+              const crewGroups: { role: string; slots: { key: string; role: string; assignment: TeamAssignment | null }[] }[] = []
               if (agreedTeam) {
                 agreedTeam.forEach(req => {
                   const matching = team.filter(
                     t => !usedAssignmentIds.has(t.id) && t.role.trim().toLowerCase() === req.role.trim().toLowerCase()
                   )
+                  const groupSlots: { key: string; role: string; assignment: TeamAssignment | null }[] = []
                   for (let i = 0; i < req.quantity; i++) {
                     const assigned = matching[i] || null
                     if (assigned) usedAssignmentIds.add(assigned.id)
-                    crewSlots.push({ key: `${req.role}-${i}`, role: req.role, assignment: assigned })
+                    const slot = { key: `${req.role}-${i}`, role: req.role, assignment: assigned }
+                    crewSlots.push(slot)
+                    groupSlots.push(slot)
+                  }
+                  if (groupSlots.length > 0) {
+                    const existingGroup = crewGroups.find(g => g.role.trim().toLowerCase() === req.role.trim().toLowerCase())
+                    if (existingGroup) {
+                      existingGroup.slots.push(...groupSlots)
+                    } else {
+                      crewGroups.push({ role: req.role, slots: groupSlots })
+                    }
                   }
                 })
               }
@@ -1488,51 +1501,65 @@ export default function ProjectDetailPage() {
                       )}
                     </div>
 
-                    {(crewSlots.length > 0 || extraAssignments.length > 0) ? (
+                    {(crewGroups.length > 0 || extraAssignments.length > 0) ? (
                       <div className="rounded-lg border border-[var(--border)] divide-y divide-[var(--border)] bg-[var(--surface-muted)]/30">
-                        {crewSlots.map(slot => {
-                          const assigned = slot.assignment
+                        {crewGroups.map(group => {
+                          const groupFilled = group.slots.filter(s => s.assignment !== null).length
                           return (
-                            <div key={slot.key} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                              <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 min-w-0">
-                                <span className="text-[var(--foreground)] font-medium">{slot.role}</span>
-                                <span className="text-neutral-600">·</span>
-                                {assigned ? (
-                                  <span className="text-emerald-400 font-medium">
-                                    {assigned.user_nickname || assigned.user_name}
-                                  </span>
-                                ) : (
-                                  <span className="text-neutral-500">Unassigned</span>
-                                )}
-                                {assigned && (assigned.call_time || assigned.wrap_time) && (
-                                  <span className="text-[11px] text-neutral-500 tabular-nums">
-                                    ({assigned.call_time || '—'}{assigned.wrap_time ? ` – ${assigned.wrap_time}` : ''})
-                                  </span>
-                                )}
+                            <div key={group.role} className="px-3 py-2 text-xs space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[var(--foreground)] font-medium">{group.role}</span>
+                                <span className={`text-[11px] tabular-nums ${groupFilled === group.slots.length ? 'text-emerald-400' : 'text-neutral-500'}`}>
+                                  {groupFilled}/{group.slots.length}
+                                </span>
                               </div>
-                              {project.can_edit !== false && (
-                                assigned ? (
-                                  <button
-                                    type="button"
-                                    disabled={removingAssignmentId === assigned.id}
-                                    onClick={() => handleRemoveAssignment(ev.id, assigned.id)}
-                                    aria-label={`Remove ${assigned.user_nickname || assigned.user_name}`}
-                                    className="text-neutral-500 hover:text-rose-400 disabled:opacity-40 transition p-1 cursor-pointer shrink-0"
-                                  >
-                                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                                    </svg>
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => { setAssignInitialRole(slot.role); setAssignEventId(ev.id) }}
-                                    className="text-[11px] font-medium text-blue-400 hover:text-blue-300 transition cursor-pointer shrink-0"
-                                  >
-                                    + Assign
-                                  </button>
-                                )
-                              )}
+                              <div className="space-y-1 pl-3 border-l border-[var(--border)]">
+                                {group.slots.map((slot, slotIdx) => {
+                                  const assigned = slot.assignment
+                                  return (
+                                    <div key={slot.key} className="flex items-center justify-between gap-3 py-0.5">
+                                      <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 min-w-0">
+                                        <span className="text-neutral-500 tabular-nums w-4 shrink-0">{slotIdx + 1}.</span>
+                                        {assigned ? (
+                                          <span className="text-emerald-400 font-medium">
+                                            {assigned.user_nickname || assigned.user_name}
+                                          </span>
+                                        ) : (
+                                          <span className="text-neutral-500">Unassigned</span>
+                                        )}
+                                        {assigned && (assigned.call_time || assigned.wrap_time) && (
+                                          <span className="text-[11px] text-neutral-500 tabular-nums">
+                                            ({assigned.call_time || '—'}{assigned.wrap_time ? ` – ${assigned.wrap_time}` : ''})
+                                          </span>
+                                        )}
+                                      </div>
+                                      {project.can_edit !== false && (
+                                        assigned ? (
+                                          <button
+                                            type="button"
+                                            disabled={removingAssignmentId === assigned.id}
+                                            onClick={() => handleRemoveAssignment(ev.id, assigned.id)}
+                                            aria-label={`Remove ${assigned.user_nickname || assigned.user_name}`}
+                                            className="text-neutral-500 hover:text-rose-400 disabled:opacity-40 transition p-1 cursor-pointer shrink-0"
+                                          >
+                                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                                            </svg>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => { setAssignInitialRole(slot.role); setAssignEventId(ev.id) }}
+                                            className="text-[11px] font-medium text-blue-400 hover:text-blue-300 transition cursor-pointer shrink-0"
+                                          >
+                                            + Assign
+                                          </button>
+                                        )
+                                      )}
+                                    </div>
+                                  )
+                                })}
+                              </div>
                             </div>
                           )
                         })}

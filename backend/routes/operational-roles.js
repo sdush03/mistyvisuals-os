@@ -1,3 +1,5 @@
+const { sortTeamRoles } = require('../utils/sortTeamRoles')
+
 module.exports = async function(api, opts) {
   const {
     requireAdmin,
@@ -21,7 +23,10 @@ module.exports = async function(api, opts) {
        FROM operational_roles
        ORDER BY active DESC, category, name`
     )
-    return rows.rows.map(mapOperationalRole)
+    const mapped = rows.rows.map(mapOperationalRole)
+    const active = sortTeamRoles(mapped.filter(r => r.active), r => r.name)
+    const inactive = sortTeamRoles(mapped.filter(r => !r.active), r => r.name)
+    return [...active, ...inactive]
   })
 
   api.post('/operational-roles', async (req, reply) => {

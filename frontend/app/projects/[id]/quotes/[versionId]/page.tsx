@@ -13,6 +13,7 @@ import CalendarInput from '@/components/CalendarInput'
 import { getAuth } from '@/lib/authClient'
 import StoryViewer from '@/components/StoryViewer'
 import PhotoPickerModal from '@/components/PhotoPickerModal'
+import { sortTeamRoles } from '@/lib/sortTeamRoles'
 
 const HoverVideo = ({ src, className, onClick }: any) => {
   return (
@@ -2547,7 +2548,10 @@ const ScheduleTab = ({ draft, updateDraft, teamCatalog, apiFetch, onPickPhoto, l
          {events.length === 0 && <div className="text-center py-20 bg-white rounded-2xl border border-dashed border-neutral-200">No events added to the Lead yet.</div>}
 
          {sortedEvents.map((e: any, idx: number) => {
-            const teamForEvent = draft.pricingItems.filter((i: any) => i.eventId === e.id && i.itemType === 'TEAM_ROLE')
+            const teamForEvent = sortTeamRoles(
+               draft.pricingItems.filter((i: any) => i.eventId === e.id && i.itemType === 'TEAM_ROLE'),
+               (i: any) => i.label
+            )
             const dayNumber = dayNumberByEventId.get(e.id) ?? (idx + 1)
             
             return (

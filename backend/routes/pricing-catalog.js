@@ -1,3 +1,5 @@
+const { sortTeamRoles } = require('../utils/sortTeamRoles')
+
 module.exports = async function(api, opts) {
   const {
     requireAdmin,
@@ -44,8 +46,8 @@ module.exports = async function(api, opts) {
     return (await pool.query(query)).rows.map(mapCatalogRow)
   }
 
-  const listTeamRoleCatalog = async () =>
-    (await pool.query(
+  const listTeamRoleCatalog = async () => {
+    const rows = (await pool.query(
       `SELECT tr.id,
               COALESCE(orole.name, tr.name) AS name,
               tr.price,
@@ -58,6 +60,10 @@ module.exports = async function(api, opts) {
        LEFT JOIN operational_roles orole ON orole.id = tr.operational_role_id
        ORDER BY tr.active DESC, COALESCE(orole.name, tr.name)`
     )).rows.map(mapTeamRoleRow)
+    const active = sortTeamRoles(rows.filter(r => r.active), r => r.name)
+    const inactive = sortTeamRoles(rows.filter(r => !r.active), r => r.name)
+    return [...active, ...inactive]
+  }
 
   const createCatalogItem = async (table, payload) => {
     const name = String(payload?.name || '').trim()

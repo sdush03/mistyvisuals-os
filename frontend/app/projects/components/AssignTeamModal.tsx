@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import type { UserOption, AgreedTeamRole, TeamAssignment, OperationalRoleOption } from './types'
 import { VALID_ROLES } from './types'
+import { sortTeamRoles } from '@/lib/sortTeamRoles'
 
 interface Props {
   eventId: string
@@ -49,36 +50,42 @@ export default function AssignTeamModal({
     const opByName = new Map(operationalRoles.map(r => [r.name.trim().toLowerCase(), r]))
 
     if (Array.isArray(agreedTeam)) {
-      return agreedTeam
-        .filter(item => !/\bassistant\b/i.test(item.role))
-        .map(item => {
-          const assigned = existingAssignments.filter(
-            a => a.role.trim().toLowerCase() === item.role.trim().toLowerCase()
-          ).length
-          const remaining = Math.max(0, item.quantity - assigned)
-          const opMeta = opByName.get(item.role.trim().toLowerCase())
-          return {
-            value: item.role,
-            operationalRoleId: item.operationalRoleId ?? opMeta?.id ?? null,
-            operationalRoleCategory: item.operationalRoleCategory ?? opMeta?.category ?? null,
-            label: `${item.role} (${remaining} of ${item.quantity} left)`,
-            disabled: remaining === 0,
-            remaining,
-          }
-        })
+      return sortTeamRoles(
+        agreedTeam
+          .filter(item => !/\bassistant\b/i.test(item.role))
+          .map(item => {
+            const assigned = existingAssignments.filter(
+              a => a.role.trim().toLowerCase() === item.role.trim().toLowerCase()
+            ).length
+            const remaining = Math.max(0, item.quantity - assigned)
+            const opMeta = opByName.get(item.role.trim().toLowerCase())
+            return {
+              value: item.role,
+              operationalRoleId: item.operationalRoleId ?? opMeta?.id ?? null,
+              operationalRoleCategory: item.operationalRoleCategory ?? opMeta?.category ?? null,
+              label: `${item.role} (${remaining} of ${item.quantity} left)`,
+              disabled: remaining === 0,
+              remaining,
+            }
+          }),
+        o => o.value
+      )
     }
 
     if (operationalRoles.length > 0) {
-      return operationalRoles
-        .filter(r => r.active && !/\bassistant\b/i.test(r.name) && r.category.trim().toLowerCase() !== 'assistant')
-        .map(r => ({
-          value: r.name,
-          operationalRoleId: r.id,
-          operationalRoleCategory: r.category,
-          label: r.name,
-          disabled: false,
-          remaining: 1,
-        }))
+      return sortTeamRoles(
+        operationalRoles
+          .filter(r => r.active && !/\bassistant\b/i.test(r.name) && r.category.trim().toLowerCase() !== 'assistant')
+          .map(r => ({
+            value: r.name,
+            operationalRoleId: r.id,
+            operationalRoleCategory: r.category,
+            label: r.name,
+            disabled: false,
+            remaining: 1,
+          })),
+        o => o.value
+      )
     }
 
     return VALID_ROLES.map(r => ({

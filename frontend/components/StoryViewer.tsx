@@ -4,6 +4,7 @@ import { useMemo, useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { formatDate, formatTimeStr, formatINR, toISTDateInput } from '@/lib/formatters'
 import AgreementOverlay from '@/components/AgreementOverlay'
+import { sortTeamRoles } from '@/lib/sortTeamRoles'
 
 type StoryViewerProps = {
   snapshot: any
@@ -832,7 +833,10 @@ const SlideMoodboard = ({
 const SlideEvent = ({ event, index, dayNumber, pricingItems, isPreview }: any) => {
   const imageSrc = event.coverImageUrl || (event.photos ? event.photos[0] : null)
   const isVideo = imageSrc && (imageSrc.includes('.mp4') || imageSrc.includes('.webm') || imageSrc.includes('/api/videos/file/'))
-  const crew = (pricingItems || []).filter((i: any) => i.eventId === event.id && i.itemType === 'TEAM_ROLE' && Number(i.quantity) > 0)
+  const crew = sortTeamRoles(
+    (pricingItems || []).filter((i: any) => i.eventId === event.id && i.itemType === 'TEAM_ROLE' && Number(i.quantity) > 0),
+    (i: any) => i.label
+  )
   const PinIcon = () => {
       return (
         <svg className="w-4 h-4 mt-0.5 flex-shrink-0" viewBox="0 0 24 24" fill="#ffffffcc">

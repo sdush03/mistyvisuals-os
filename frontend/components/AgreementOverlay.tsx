@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { SignaturePad } from './SignaturePad'
+import { sortTeamRoles } from '@/lib/sortTeamRoles'
 
 type AgreementOverlayProps = {
   open: boolean
@@ -876,7 +877,7 @@ function buildTeamLines(ev: any, pricingItems: any[]): string[] {
     roleMap[label] = (roleMap[label] || 0) + Number(item.quantity)
   })
 
-  return Object.entries(roleMap).map(([label, qty]) => {
+  return sortTeamRoles(Object.entries(roleMap), ([label]) => label).map(([label, qty]) => {
     const plural = qty > 1 ? pluralize(label) : label
     return `${qty} ${plural}`
   })

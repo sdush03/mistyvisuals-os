@@ -1,6 +1,7 @@
 'use client'
 
 import { Fragment, useEffect, useMemo, useState } from 'react'
+import { sortTeamRoles } from '@/lib/sortTeamRoles'
 
 const cardClass = 'rounded-2xl border border-neutral-200 bg-white shadow-sm'
 
@@ -123,7 +124,10 @@ export default function OperationalRolesPage() {
 
   const groupedRoles = useMemo(() => {
     const map = new Map<string, OperationalRole[]>()
-    const filteredRoles = roles.filter(role => activeTab === 'active' ? role.active : !role.active)
+    const filteredRoles = sortTeamRoles(
+      roles.filter(role => activeTab === 'active' ? role.active : !role.active),
+      role => role.name
+    )
     
     filteredRoles.forEach(role => {
       const key = role.category || 'Other'
@@ -132,6 +136,8 @@ export default function OperationalRolesPage() {
       map.set(key, list)
     })
     return Array.from(map.entries())
+      .sort(([catA], [catB]) => catA.localeCompare(catB))
+      .map(([cat, list]) => [cat, sortTeamRoles(list, r => r.name)] as [string, OperationalRole[]])
   }, [roles, activeTab])
 
   return (

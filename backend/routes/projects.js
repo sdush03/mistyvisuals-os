@@ -5,6 +5,7 @@ module.exports = async function(api, opts) {
     pool,
   } = opts;
   const { sortProjectEvents } = require('../utils/sortEvents');
+  const { sortTeamRoles } = require('../utils/sortTeamRoles');
 
   /* ===================== PERMISSION HELPERS ===================== */
 
@@ -262,7 +263,7 @@ module.exports = async function(api, opts) {
          ORDER BY pta.created_at ASC`,
         [eventIds]
       )
-      teamAssignments = teamRes.rows
+      teamAssignments = sortTeamRoles(teamRes.rows, r => r.role)
     }
 
     // Deliverables

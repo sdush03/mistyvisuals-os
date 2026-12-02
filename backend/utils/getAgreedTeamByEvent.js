@@ -1,4 +1,5 @@
 const { pool } = require('../db')
+const { sortTeamRoles } = require('./sortTeamRoles')
 
 function cleanEventName(str) {
   if (!str) return ''
@@ -181,7 +182,7 @@ async function getAgreedTeamByEvent(project, projectEvents, client = pool) {
     matchedQuoteIndices.add(qIdx)
     const qEv = quoteEvents[qIdx]
     const roleMap = teamByQuoteEventId.get(qEv.id)
-    agreedByEventId.set(pe.id, roleMap ? Array.from(roleMap.values()) : [])
+    agreedByEventId.set(pe.id, roleMap ? sortTeamRoles(Array.from(roleMap.values()), r => r.role) : [])
   }
 
   // Pass A: explicit project_event_id or direct ID match

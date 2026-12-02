@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { getRouteStateKey, readRouteState, writeRouteState, shouldRestoreScroll } from '@/lib/routeState'
 import PhoneActions from '@/components/PhoneActions'
 import { formatINR, formatDate, formatDateTime, toISTDateInput, cleanEventName, getGoogleMapsUrl } from '@/lib/formatters'
+import { sortTeamRoles } from '@/lib/sortTeamRoles'
 import { formatLeadName } from '@/lib/leadNameFormat'
 import DuplicateContactModal, { type DuplicateResults } from '@/components/DuplicateContactModal'
 import { checkContactDuplicates, hasDuplicates } from '@/lib/contactDuplicates'
@@ -2114,7 +2115,7 @@ export default function LeadV2Page() {
                                   }
                                 })
 
-                                const teamLines = teamItems.map(item => {
+                                const teamLines = sortTeamRoles(teamItems, item => item.label).map(item => {
                                   const plural = item.quantity > 1 ? pluralizeRole(item.label) : item.label
                                   return `${item.quantity} ${plural}`
                                 })

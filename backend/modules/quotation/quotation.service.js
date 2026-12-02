@@ -3,6 +3,7 @@ const repo = require('./quotation.repository')
 const { QuoteStatus, PricingItemType, NegotiationType } = require('./quotation.types')
 const { pool } = require('../../db')
 const { sortProjectEvents } = require('../../utils/sortEvents')
+const { sortTeamRoles } = require('../../utils/sortTeamRoles')
 const { GoogleGenerativeAI } = require('@google/generative-ai')
 
 const apiKey = process.env.GEMINI_API_KEY
@@ -253,7 +254,7 @@ const buildPricingDefaults = async (leadId) => {
       description: '',
     }))
     return {
-      pricingItems: [...teamItems, ...deliverItems],
+      pricingItems: [...sortTeamRoles(teamItems, (i) => i.label), ...deliverItems],
       deliverables: deliverDraft,
     }
   }

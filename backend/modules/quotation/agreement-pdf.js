@@ -9,6 +9,7 @@ const PDFDocument = require('pdfkit')
 const repo = require('./quotation.repository')
 const fs = require('fs')
 const path = require('path')
+const { sortTeamRoles } = require('../../utils/sortTeamRoles')
 
 const formatINR = (v) => 'Rs. ' + Number(v || 0).toLocaleString('en-IN')
 const fmtDate = (d) => {
@@ -45,7 +46,7 @@ const buildTeamLines = (ev, pricingItems) => {
     const label = (item.label || 'Crew').trim()
     roleMap[label] = (roleMap[label] || 0) + Number(item.quantity)
   })
-  return Object.entries(roleMap).map(([label, qty]) => {
+  return sortTeamRoles(Object.entries(roleMap), ([label]) => label).map(([label, qty]) => {
     const plural = qty > 1 ? pluralize(label) : label
     return `${qty} ${plural}`
   })
