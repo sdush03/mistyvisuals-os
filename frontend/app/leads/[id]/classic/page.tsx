@@ -1994,7 +1994,7 @@ export default function SalesLeadPage() {
         }
         const filtered = data.filter(u => {
           const roles = Array.isArray(u.roles) ? u.roles : typeof u.role === 'string' ? [u.role] : []
-          return roles.includes('sales') || roles.includes('admin')
+          return roles.includes('sales') || roles.includes('admin') || u.role === 'admin'
         })
         setAssignableUsers(filtered)
       })

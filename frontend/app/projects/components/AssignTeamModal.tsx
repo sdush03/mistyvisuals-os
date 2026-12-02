@@ -111,7 +111,10 @@ export default function AssignTeamModal({
     [roleOptions, role]
   )
 
-  // Strictly filter staff by operational role category (e.g. Photographer -> all Photographers, Videographer -> all Videographers)
+  const isAdminUser = (u: UserOption) =>
+    u.role === 'admin' || (Array.isArray(u.roles) && u.roles.includes('admin'))
+
+  // Strictly filter staff by operational role category, while always including Admins
   const filteredUsers = useMemo(() => {
     if (!selectedRoleMeta) return users
     const targetOpId = selectedRoleMeta.operationalRoleId
@@ -123,6 +126,7 @@ export default function AssignTeamModal({
     )
 
     const inCategory = users.filter(u => {
+      if (isAdminUser(u)) return true
       if (targetOpId != null && Number(u.operational_role_id) === Number(targetOpId)) return true
       const userCat = u.operational_role_category?.trim().toLowerCase()
       if (targetCategory && userCat) return userCat === targetCategory
@@ -133,13 +137,16 @@ export default function AssignTeamModal({
       return userRoleText === targetName
     })
 
-    // Sort exact role match first, then others in the same category
+    // Sort exact role match first, then same category, then Admins
     const sorted = [...inCategory].sort((a, b) => {
       const aExact = (targetOpId != null && Number(a.operational_role_id) === Number(targetOpId)) ||
         (a.operational_role_name?.trim().toLowerCase() === targetName)
       const bExact = (targetOpId != null && Number(b.operational_role_id) === Number(targetOpId)) ||
         (b.operational_role_name?.trim().toLowerCase() === targetName)
       if (aExact !== bExact) return aExact ? -1 : 1
+      const aAdminOnly = isAdminUser(a) && !a.operational_role_name
+      const bAdminOnly = isAdminUser(b) && !b.operational_role_name
+      if (aAdminOnly !== bAdminOnly) return aAdminOnly ? 1 : -1
       return (a.nickname || a.name).localeCompare(b.nickname || b.name)
     })
 
@@ -221,7 +228,12 @@ export default function AssignTeamModal({
               </option>
               {filteredUsers.map(u => (
                 <option key={u.id} value={u.id}>
-                  {u.nickname || u.name}{u.operational_role_name ? ` (${u.operational_role_name})` : ''}
+                  {u.nickname || u.name}
+                  {u.operational_role_name
+                    ? ` (${u.operational_role_name})`
+                    : isAdminUser(u)
+                      ? ' (Admin)'
+                      : ''}
                 </option>
               ))}
             </select>

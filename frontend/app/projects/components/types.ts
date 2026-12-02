@@ -14,6 +14,9 @@ export interface Project {
   project_manager_id: number | null
   project_manager_name: string | null
   project_manager_nickname: string | null
+  creative_director_id?: number | null
+  creative_director_name?: string | null
+  creative_director_nickname?: string | null
   assigned_user_id?: number | null
   assigned_user_name?: string | null
   can_edit?: boolean
@@ -161,6 +164,9 @@ export interface ProjectListItem {
   created_at: string
   project_manager_name: string | null
   project_manager_nickname: string | null
+  creative_director_id?: number | null
+  creative_director_name?: string | null
+  creative_director_nickname?: string | null
   assigned_user_id?: number | null
   assigned_user_name?: string | null
   can_edit?: boolean
@@ -184,6 +190,8 @@ export interface UserOption {
   id: number
   name: string
   nickname: string | null
+  role?: string | null
+  roles?: string[]
   operational_role_id?: number | null
   operational_role_name?: string | null
   operational_role_category?: string | null

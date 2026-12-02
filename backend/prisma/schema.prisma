@@ -915,6 +915,7 @@ model projects {
   city                                   String?
   is_destination                         Boolean?               @default(false)
   project_manager_id                     Int?
+  creative_director_id                   Int?
   notes                                  String?
   created_at                             DateTime?              @default(now()) @db.Timestamptz(6)
   invoice_id                             Int?
@@ -927,7 +928,8 @@ model projects {
   project_events                         project_events[]
   invoices_projects_invoice_idToinvoices invoices?              @relation("projects_invoice_idToinvoices", fields: [invoice_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   leads                                  leads                  @relation(fields: [lead_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  users                                  users?                 @relation(fields: [project_manager_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users                                  users?                 @relation("projects_project_manager_idTousers", fields: [project_manager_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  creative_director                      users?                 @relation("projects_creative_director_idTousers", fields: [creative_director_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   proposal_snapshots                     ProposalSnapshot?      @relation(fields: [proposal_snapshot_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   quote_groups                           QuoteGroup?            @relation(fields: [quote_group_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   quote_versions                         QuoteVersion?          @relation(fields: [quote_version_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -1155,7 +1157,8 @@ model users {
   lead_quotes                    lead_quotes[]
   lead_usage_logs                lead_usage_logs[]
   project_team_assignments       project_team_assignments[]
-  projects                       projects[]
+  projects                       projects[]                      @relation("projects_project_manager_idTousers")
+  creative_director_projects     projects[]                      @relation("projects_creative_director_idTousers")
 }
 
 model vendor_bill_attachments {

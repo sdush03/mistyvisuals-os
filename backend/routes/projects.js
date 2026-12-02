@@ -108,10 +108,13 @@ module.exports = async function(api, opts) {
     const r = await pool.query(
       `SELECT p.id, p.name, p.status, p.start_date, p.end_date, p.city,
               p.is_destination, p.lead_id, p.created_at, p.slug, p.project_manager_id,
+              p.creative_director_id,
               l.assigned_user_id,
               COALESCE(u_assigned.name, u.name) AS assigned_user_name,
               u.name AS project_manager_name,
               u.nickname AS project_manager_nickname,
+              u_cd.name AS creative_director_name,
+              u_cd.nickname AS creative_director_nickname,
               (
                 SELECT COALESCE(json_agg(
                   json_build_object(
@@ -134,6 +137,7 @@ module.exports = async function(api, opts) {
               ) AS amount
        FROM projects p
        LEFT JOIN users u ON u.id = p.project_manager_id
+       LEFT JOIN users u_cd ON u_cd.id = p.creative_director_id
        LEFT JOIN leads l ON l.id = p.lead_id
        LEFT JOIN users u_assigned ON u_assigned.id = l.assigned_user_id
        ${where}
@@ -174,6 +178,8 @@ module.exports = async function(api, opts) {
       `SELECT p.*,
               u.name AS project_manager_name,
               u.nickname AS project_manager_nickname,
+              u_cd.name AS creative_director_name,
+              u_cd.nickname AS creative_director_nickname,
               l.name AS lead_name,
               l.assigned_user_id,
               u_assigned.name AS assigned_user_name,
@@ -193,6 +199,7 @@ module.exports = async function(api, opts) {
               l.groom_instagram
        FROM projects p
        LEFT JOIN users u ON u.id = p.project_manager_id
+       LEFT JOIN users u_cd ON u_cd.id = p.creative_director_id
        LEFT JOIN leads l ON l.id = p.lead_id
        LEFT JOIN users u_assigned ON u_assigned.id = l.assigned_user_id
        ${queryWhere}`,
@@ -332,7 +339,7 @@ module.exports = async function(api, opts) {
       return reply.code(403).send({ error: 'Access denied: You do not have permission to edit this project.' })
     }
     const {
-      status, notes, project_manager_id, slug, passcode,
+      status, notes, project_manager_id, creative_director_id, slug, passcode,
       city, start_date, end_date,
       bride_name, groom_name,
       bride_phone_primary, bride_phone_secondary, bride_email, bride_instagram,
@@ -438,6 +445,13 @@ module.exports = async function(api, opts) {
     }
     if (project_manager_id !== undefined) {
       sets.push(`project_manager_id = ${addParam(project_manager_id)}`)
+    }
+    if (creative_director_id !== undefined) {
+      const cdVal = creative_director_id === null || creative_director_id === '' ? null : Number(creative_director_id)
+      if (cdVal !== null && (!Number.isInteger(cdVal) || cdVal <= 0)) {
+        return reply.code(400).send({ error: 'Invalid creative_director_id' })
+      }
+      sets.push(`creative_director_id = ${addParam(cdVal)}`)
     }
     if (city !== undefined) {
       sets.push(`city = ${addParam(city)}`)

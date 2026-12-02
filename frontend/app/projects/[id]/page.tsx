@@ -12,7 +12,7 @@ import ShareGalleryModal from '@/components/ShareGalleryModal'
 import { sortProjectEvents } from '@/lib/sortEvents'
 import { sortTeamRoles } from '@/lib/sortTeamRoles'
 import { getGoogleMapsUrl, getVenueDisplayLabel } from '@/lib/formatters'
-import type { ProjectDetailData, TeamAssignment, ChecklistItem, Deliverable, ProjectEvent } from '../components/types'
+import type { ProjectDetailData, TeamAssignment, ChecklistItem, Deliverable, ProjectEvent, UserOption } from '../components/types'
 import {
   STATUS_COLORS, INVOICE_STATUS_COLORS, DELIVERABLE_STATUS_COLORS,
   PHASE_LABELS, DELIVERABLE_STATUSES,
@@ -68,6 +68,8 @@ export default function ProjectDetailPage() {
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [isDestination, setIsDestination] = useState(false)
+  const [creativeDirectorId, setCreativeDirectorId] = useState<string>('')
+  const [creativeDirectorOptions, setCreativeDirectorOptions] = useState<UserOption[]>([])
   const [projNotes, setProjNotes] = useState('')
   const [savingDetails, setSavingDetails] = useState(false)
   const [detailsError, setDetailsError] = useState('')
@@ -188,6 +190,21 @@ export default function ProjectDetailPage() {
       if (!d?.authenticated) { window.location.href = '/login'; return }
       setAuthed(true)
       setUserRole(d.user?.role || '')
+      const roles = Array.isArray(d.user?.roles) ? d.user.roles : d.user?.role ? [d.user.role] : []
+      if (roles.includes('admin') || d.user?.role === 'admin') {
+        fetch('/api/users', { credentials: 'include' })
+          .then(r => (r.ok ? r.json() : []))
+          .then(list => {
+            if (!Array.isArray(list)) return
+            const cds = list.filter((u: UserOption) => {
+              if (u.is_active === false) return false
+              const uRoles = Array.isArray(u.roles) ? u.roles : u.role ? [u.role] : []
+              return uRoles.includes('creative_director') || uRoles.includes('admin') || u.role === 'admin'
+            })
+            setCreativeDirectorOptions(cds)
+          })
+          .catch(() => {})
+      }
     })
   }, [])
 
@@ -319,6 +336,7 @@ export default function ProjectDetailPage() {
       setStartDate(project.start_date ? project.start_date.split('T')[0] : '')
       setEndDate(project.end_date ? project.end_date.split('T')[0] : '')
       setIsDestination(!!project.is_destination)
+      setCreativeDirectorId(project.creative_director_id ? String(project.creative_director_id) : '')
       setProjNotes(project.notes || '')
     }
   }, [project])
@@ -345,6 +363,7 @@ export default function ProjectDetailPage() {
           start_date: startDate || null,
           end_date: endDate || null,
           is_destination: isDestination,
+          creative_director_id: creativeDirectorId ? Number(creativeDirectorId) : null,
           notes: projNotes
         })
       })
@@ -600,6 +619,12 @@ export default function ProjectDetailPage() {
                     <span className="block text-neutral-400">Event Dates</span>
                     <span className="font-semibold text-[var(--foreground)]">📅 {fmtDate(project.start_date)} → {fmtDate(project.end_date)}</span>
                   </div>
+                  <div className="col-span-2">
+                    <span className="block text-neutral-400">Creative Director</span>
+                    <span className="font-semibold text-[var(--foreground)]">
+                      {project.creative_director_nickname || project.creative_director_name || 'Unassigned'}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -765,6 +790,27 @@ export default function ProjectDetailPage() {
                       onChange={e => setEndDate(e.target.value)}
                       className="w-full bg-[var(--surface-strong)] border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:border-neutral-400 text-xs text-[var(--foreground)] font-medium"
                     />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-neutral-400 mb-1">Creative Director</label>
+                    <select
+                      value={creativeDirectorId}
+                      onChange={e => setCreativeDirectorId(e.target.value)}
+                      className="w-full bg-[var(--surface-strong)] border border-[var(--border)] rounded-xl py-2 px-3 focus:outline-none focus:border-neutral-400 text-xs text-[var(--foreground)] font-medium cursor-pointer"
+                    >
+                      <option value="">Unassigned</option>
+                      {creativeDirectorOptions.map(u => {
+                        const uRoles = Array.isArray(u.roles) ? u.roles : u.role ? [u.role] : []
+                        const isCd = uRoles.includes('creative_director')
+                        const isAdm = uRoles.includes('admin') || u.role === 'admin'
+                        const labelSuffix = isCd ? '' : isAdm ? ' (Admin)' : ''
+                        return (
+                          <option key={u.id} value={String(u.id)}>
+                            {u.nickname || u.name}{labelSuffix}
+                          </option>
+                        )
+                      })}
+                    </select>
                   </div>
                 </div>
                 <div>

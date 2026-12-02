@@ -1130,7 +1130,7 @@ export default function LeadV2Page() {
       if (Array.isArray(data)) {
         const filtered = data.filter((u: any) => {
           const roles = Array.isArray(u.roles) ? u.roles : typeof u.role === 'string' ? [u.role] : []
-          return roles.includes('sales') || roles.includes('admin')
+          return roles.includes('sales') || roles.includes('admin') || u.role === 'admin'
         })
         setAssignableUsers(filtered)
       } else {
