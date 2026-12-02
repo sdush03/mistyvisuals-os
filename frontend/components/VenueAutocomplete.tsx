@@ -23,6 +23,16 @@ interface VenueAutocompleteProps {
 
 const SEARCH_LIMIT = 100 // Daily limit for Google Places API
 const ALLOW_NOMINATIM_FALLBACK = process.env.NEXT_PUBLIC_ENABLE_NOMINATIM === 'true'
+const URL_REGEX = /https?:\/\/[^\s<>"]+/i
+
+function splitVenueValue(raw: string): { link: string | null; label: string } {
+  const str = String(raw || '')
+  const match = str.match(URL_REGEX)
+  if (!match) return { link: null, label: str }
+  const link = match[0]
+  const label = str.replace(link, '').replace(/^[\s|,\-—]+|[\s|,\-—]+$/g, '').trim()
+  return { link, label }
+}
 
 export default function VenueAutocomplete({
   value,
@@ -159,14 +169,42 @@ export default function VenueAutocomplete({
     }
   }
 
+  const { link: pastedLink, label: customLabel } = splitVenueValue(query)
+
   const handleInputChange = (val: string) => {
     setQuery(val)
     onChange(val)
     
     if (timer.current) clearTimeout(timer.current)
+    // Skip Places API search when a Google Maps / WhatsApp link is pasted
+    if (URL_REGEX.test(val)) {
+      setResults([])
+      setShowDropdown(false)
+      setLoading(false)
+      return
+    }
     timer.current = setTimeout(() => {
       searchVenues(val)
     }, 600)
+  }
+
+  const handleCustomLabelChange = (newLabel: string) => {
+    if (!pastedLink) return
+    const combined = newLabel ? `${newLabel} ${pastedLink}` : pastedLink
+    setQuery(combined)
+    onChange(combined)
+  }
+
+  const handleLinkChange = (newLinkVal: string) => {
+    const trimmedLink = newLinkVal.trim()
+    if (!URL_REGEX.test(trimmedLink)) {
+      // User cleared or edited away the URL
+      handleInputChange(newLinkVal)
+      return
+    }
+    const combined = customLabel ? `${customLabel} ${trimmedLink}` : trimmedLink
+    setQuery(combined)
+    onChange(combined)
   }
 
   const handleSelect = async (item: any) => {
@@ -213,9 +251,9 @@ export default function VenueAutocomplete({
       <div className="relative">
         <input
           type="text"
-          value={query}
-          onFocus={() => query.length >= 3 && results.length > 0 && setShowDropdown(true)}
-          onChange={(e) => handleInputChange(e.target.value)}
+          value={pastedLink ?? query}
+          onFocus={() => !pastedLink && query.length >= 3 && results.length > 0 && setShowDropdown(true)}
+          onChange={(e) => (pastedLink ? handleLinkChange(e.target.value) : handleInputChange(e.target.value))}
           placeholder={placeholder}
           className={`${className} ${error ? 'border-red-500' : ''} transition-all`}
           autoComplete="off"
@@ -226,6 +264,19 @@ export default function VenueAutocomplete({
           </div>
         )}
       </div>
+
+      {pastedLink && (
+        <div className="mt-1.5">
+          <input
+            type="text"
+            value={customLabel}
+            onChange={(e) => handleCustomLabelChange(e.target.value)}
+            placeholder="Custom label for this link (e.g. House No. 40, Sector 50)..."
+            className={`${className} text-xs`}
+            autoComplete="off"
+          />
+        </div>
+      )}
 
       {showDropdown && results.length > 0 && (
         <div className="absolute z-[100] mt-1 w-full bg-white border border-neutral-200 rounded-xl shadow-xl max-h-60 overflow-y-auto overflow-x-hidden animate-in fade-in slide-in-from-top-2 duration-200">

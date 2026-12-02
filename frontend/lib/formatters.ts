@@ -245,14 +245,37 @@ export function cleanEventName(
 /**
  * Returns a Google Maps search URL for a given venue, or null if the venue is blank or a placeholder (e.g. TBD).
  */
+const URL_REGEX = /https?:\/\/[^\s<>"]+/i
+
+export function getVenueDisplayLabel(
+  venue?: string | null,
+  fallback = 'View on Map'
+): string {
+  if (!venue) return ''
+  const raw = String(venue).trim()
+  if (!raw) return ''
+  const stripped = raw
+    .replace(URL_REGEX, '')
+    .replace(/^[\s|,\-—]+|[\s|,\-—]+$/g, '')
+    .trim()
+  return stripped || (URL_REGEX.test(raw) ? fallback : raw)
+}
+
 export function getGoogleMapsUrl(
   venue?: string | null,
   cityName?: string | null
 ): string | null {
-  if (!venue) return null
-  const trimmed = String(venue).trim()
-  if (!trimmed) return null
-  const lower = trimmed.toLowerCase()
+  const venueStr = venue ? String(venue).trim() : ''
+  const cityStr = cityName ? String(cityName).trim() : ''
+
+  // Direct URL pasted in venue or address/city field (e.g. WhatsApp / Google Maps share link)
+  const venueUrlMatch = venueStr.match(URL_REGEX)
+  if (venueUrlMatch) return venueUrlMatch[0]
+  const cityUrlMatch = cityStr.match(URL_REGEX)
+  if (cityUrlMatch) return cityUrlMatch[0]
+
+  if (!venueStr) return null
+  const lower = venueStr.toLowerCase()
 
   // Ignore placeholder / unconfirmed venues
   if (
@@ -270,11 +293,10 @@ export function getGoogleMapsUrl(
   }
 
   // If venue doesn't already include the city, append city for better Google Maps search accuracy
-  const cleanCity = cityName ? String(cityName).trim() : ''
-  const hasCityAlready = cleanCity && lower.includes(cleanCity.toLowerCase())
-  const searchQuery = cleanCity && !hasCityAlready
-    ? `${trimmed}, ${cleanCity}`
-    : trimmed
+  const hasCityAlready = cityStr && lower.includes(cityStr.toLowerCase())
+  const searchQuery = cityStr && !hasCityAlready
+    ? `${venueStr}, ${cityStr}`
+    : venueStr
 
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(searchQuery)}`
 }

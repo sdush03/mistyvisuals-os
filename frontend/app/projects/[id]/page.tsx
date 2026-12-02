@@ -11,7 +11,7 @@ import WeddingVisionReview from '../components/WeddingVisionReview'
 import ShareGalleryModal from '@/components/ShareGalleryModal'
 import { sortProjectEvents } from '@/lib/sortEvents'
 import { sortTeamRoles } from '@/lib/sortTeamRoles'
-import { getGoogleMapsUrl } from '@/lib/formatters'
+import { getGoogleMapsUrl, getVenueDisplayLabel } from '@/lib/formatters'
 import type { ProjectDetailData, TeamAssignment, ChecklistItem, Deliverable, ProjectEvent } from '../components/types'
 import {
   STATUS_COLORS, INVOICE_STATUS_COLORS, DELIVERABLE_STATUS_COLORS,
@@ -1422,9 +1422,6 @@ export default function ProjectDetailPage() {
 
               const filledCount = crewSlots.filter(s => s.assignment !== null).length
               const allSlotsFilled = agreedTeam !== null && (totalAgreed === 0 || filledCount >= (totalAgreed ?? 0))
-              const crewSummary = agreedTeam && agreedTeam.length > 0
-                ? agreedTeam.map(r => `${r.quantity} ${r.quantity > 1 && !/s$/i.test(r.role) ? `${r.role}s` : r.role}`).join(' · ')
-                : null
 
               return (
                 <div key={ev.id} className="bg-[var(--surface)] rounded-xl border border-[var(--border)] p-4 md:p-5">
@@ -1462,19 +1459,20 @@ export default function ProjectDetailPage() {
                   <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-500">
                     {ev.venue && (() => {
                       const mapsUrl = getGoogleMapsUrl(ev.venue, ev.venue_address || project.city)
+                      const venueLabel = getVenueDisplayLabel(ev.venue)
                       return mapsUrl ? (
                         <a
                           href={mapsUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          title={`Open "${ev.venue}" in Google Maps`}
+                          title={`Open "${venueLabel}" in Google Maps`}
                           className="inline-flex items-center gap-1 hover:text-blue-400 hover:underline transition-colors"
                         >
-                          <span>🏛 {ev.venue}</span>
+                          <span>🏛 {venueLabel}</span>
                           <span className="text-[10px] opacity-70">↗</span>
                         </a>
                       ) : (
-                        <span>🏛 {ev.venue}</span>
+                        <span>🏛 {venueLabel}</span>
                       )
                     })()}
                     {ev.start_time && <span>⏰ {ev.start_time}{ev.end_time ? ` – ${ev.end_time}` : ''}</span>}
@@ -1486,11 +1484,9 @@ export default function ProjectDetailPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">Crew</span>
-                        {crewSummary ? (
-                          <span className="text-xs text-[var(--foreground)] font-medium">{crewSummary}</span>
-                        ) : agreedTeam !== null ? (
+                        {agreedTeam !== null && agreedTeam.length === 0 && (
                           <span className="text-xs text-neutral-500">No crew contracted in quote</span>
-                        ) : null}
+                        )}
                       </div>
                       {totalAgreed !== null && totalAgreed > 0 && (
                         <span className={`text-[11px] font-medium tabular-nums ${
@@ -1508,7 +1504,9 @@ export default function ProjectDetailPage() {
                           return (
                             <div key={group.role} className="px-3 py-2 text-xs space-y-1.5">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-[var(--foreground)] font-medium">{group.role}</span>
+                                <span className="text-[var(--foreground)] font-medium">
+                                  {group.slots.length} {group.slots.length > 1 && !/s$/i.test(group.role) ? `${group.role}s` : group.role}
+                                </span>
                                 <span className={`text-[11px] tabular-nums ${groupFilled === group.slots.length ? 'text-emerald-400' : 'text-neutral-500'}`}>
                                   {groupFilled}/{group.slots.length}
                                 </span>

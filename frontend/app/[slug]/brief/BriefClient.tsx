@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useState, useEffect, useCallback } from 'react'
+import { getGoogleMapsUrl, getVenueDisplayLabel } from '@/lib/formatters'
 import {
   Film,
   FileText,
@@ -520,10 +521,9 @@ export default function BriefClient({ slug, token }: BriefClientProps) {
 
               <div className="space-y-3">
                 {schedules.map((ev: any) => {
-                  const venueQuery = [ev.venue, ev.venue_address, displayCity].filter(Boolean).join(', ')
-                  const mapsUrl = venueQuery
-                    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(venueQuery)}`
-                    : null
+                  const venueDisplay = getVenueDisplayLabel(ev.venue) || getVenueDisplayLabel(ev.venue_address)
+                  const venueQuery = [venueDisplay, displayCity].filter(Boolean).join(', ')
+                  const mapsUrl = getGoogleMapsUrl(ev.venue || ev.venue_address, ev.venue_address || displayCity)
                   const timingStr = (ev.start_time || ev.end_time)
                     ? `${ev.start_time || '—'}${ev.end_time ? ` to ${ev.end_time}` : ''}`
                     : null
@@ -615,19 +615,22 @@ export default function BriefClient({ slug, token }: BriefClientProps) {
                                   isPast ? "text-neutral-400" : "text-rose-500"
                                 }`}
                               />
+                              <span className="text-neutral-500 shrink-0">Venue:</span>
                               {mapsUrl ? (
                                 <a
                                   href={mapsUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="text-neutral-800 hover:text-neutral-950 underline decoration-neutral-300 hover:decoration-neutral-900 transition truncate flex items-center gap-1 group"
-                                  title="Open location in Google Maps"
+                                  className="text-neutral-900 hover:text-blue-600 underline decoration-neutral-300 hover:decoration-blue-600 transition truncate flex items-center gap-1 group"
+                                  title="Open venue location in Google Maps"
                                 >
-                                  <span className="truncate">{ev.venue || venueQuery}</span>
-                                  <ExternalLink className="w-3 h-3 text-neutral-400 group-hover:text-neutral-900 shrink-0" />
+                                  <span className="truncate">{venueDisplay || venueQuery || 'Open Location'}</span>
+                                  <span className="text-[10px] font-semibold text-blue-600 shrink-0 inline-flex items-center gap-0.5">
+                                    (Map <ExternalLink className="w-2.5 h-2.5 inline" />)
+                                  </span>
                                 </a>
                               ) : (
-                                <span className="text-neutral-400">Venue TBA</span>
+                                <span className="text-neutral-400">TBA</span>
                               )}
                             </div>
                           </div>
@@ -945,7 +948,8 @@ export default function BriefClient({ slug, token }: BriefClientProps) {
                         {ev.venue && (
                           <span className="flex items-center gap-1">
                             <MapPin className="w-3.5 h-3.5 text-neutral-400" />
-                            <span>{ev.venue}</span>
+                            <span className="text-neutral-500 font-medium">Venue:</span>
+                            <span>{getVenueDisplayLabel(ev.venue)}</span>
                           </span>
                         )}
                       </div>

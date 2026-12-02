@@ -6,6 +6,7 @@ import PhoneField from '@/components/PhoneField'
 import ShareGalleryModal from '@/components/ShareGalleryModal'
 import { ShareGalleryData } from '@/lib/shareURL'
 import { sortProjectEvents } from '@/lib/sortEvents'
+import { getGoogleMapsUrl, getVenueDisplayLabel } from '@/lib/formatters'
 import OnboardingSelection, { OnboardingState, OnboardingPerson } from '@/components/portal/OnboardingSelection'
 import OnboardingForm from '@/components/portal/OnboardingForm'
 import PortalCameraModal from '@/components/portal/PortalCameraModal'
@@ -1101,10 +1102,9 @@ export default function PortalClient({ slug }: PortalClientProps) {
               <div className="relative pl-6 border-l border-neutral-200 space-y-8">
                 {events.map((ev) => {
                   const isTBA = !ev.event_date || ev.event_date.startsWith('2099')
-                  const isVenueTBD = !ev.venue || /^(tbd|tba|to be decided|to be announced)$/i.test(ev.venue.trim())
-                  const venueMapQuery = !isVenueTBD 
-                    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.venue + (ev.venue_address ? `, ${ev.venue_address}` : ''))}`
-                    : null
+                  const venueMapQuery = getGoogleMapsUrl(ev.venue, ev.venue_address)
+                  const venueDisplay = getVenueDisplayLabel(ev.venue)
+                  const addressDisplay = getVenueDisplayLabel(ev.venue_address, '')
 
                   return (
                     <div key={ev.id} className="relative group">
@@ -1137,7 +1137,7 @@ export default function PortalClient({ slug }: PortalClientProps) {
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
                                 </svg>
-                                <span>{ev.venue}{ev.venue_address ? ` (${ev.venue_address})` : ''}</span>
+                                <span>{venueDisplay}{addressDisplay ? ` (${addressDisplay})` : ''}</span>
                                 <svg className="w-3 h-3 text-neutral-400 group-hover/venue:text-emerald-500 opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                                 </svg>

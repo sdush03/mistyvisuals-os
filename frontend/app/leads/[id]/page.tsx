@@ -4,7 +4,7 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { getRouteStateKey, readRouteState, writeRouteState, shouldRestoreScroll } from '@/lib/routeState'
 import PhoneActions from '@/components/PhoneActions'
-import { formatINR, formatDate, formatDateTime, toISTDateInput, cleanEventName, getGoogleMapsUrl } from '@/lib/formatters'
+import { formatINR, formatDate, formatDateTime, toISTDateInput, cleanEventName, getGoogleMapsUrl, getVenueDisplayLabel } from '@/lib/formatters'
 import { sortTeamRoles } from '@/lib/sortTeamRoles'
 import { formatLeadName } from '@/lib/leadNameFormat'
 import DuplicateContactModal, { type DuplicateResults } from '@/components/DuplicateContactModal'
@@ -2277,7 +2277,7 @@ export default function LeadV2Page() {
                                       className="text-[11px] text-blue-600 hover:text-blue-800 hover:underline inline-flex items-center gap-1 font-medium transition-colors"
                                       title={`Open "${ev.venue}" in Google Maps`}
                                     >
-                                      <span className="truncate">{ev.venue}</span>
+                                      <span className="truncate">{getVenueDisplayLabel(ev.venue)}</span>
                                       <span className="text-[9px] opacity-70 shrink-0">↗</span>
                                     </a>
                                   </div>
@@ -3214,7 +3214,7 @@ export default function LeadV2Page() {
                                   className="text-[11px] text-blue-600 hover:text-blue-800 hover:underline inline-flex items-center gap-1 font-medium transition-colors"
                                   title={`Open "${ev.venue}" in Google Maps`}
                                 >
-                                  <span className="truncate">{ev.venue}</span>
+                                  <span className="truncate">{getVenueDisplayLabel(ev.venue)}</span>
                                   <span className="text-[9px] opacity-70 shrink-0">↗</span>
                                 </a>
                               </div>

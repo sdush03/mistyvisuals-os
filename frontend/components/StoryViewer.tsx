@@ -2,7 +2,7 @@
 
 import { useMemo, useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { formatDate, formatTimeStr, formatINR, toISTDateInput } from '@/lib/formatters'
+import { formatDate, formatTimeStr, formatINR, toISTDateInput, getGoogleMapsUrl, getVenueDisplayLabel } from '@/lib/formatters'
 import AgreementOverlay from '@/components/AgreementOverlay'
 import { sortTeamRoles } from '@/lib/sortTeamRoles'
 
@@ -852,9 +852,7 @@ const SlideEvent = ({ event, index, dayNumber, pricingItems, isPreview }: any) =
   const line1 = match ? match[1] : ''
   const line2 = match ? match[2] : title
 
-  const venueLink = event.location 
-    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${event.location} ${event.city_name || ''}`)}`
-    : null
+  const venueLink = getGoogleMapsUrl(event.location, event.city_name)
 
   return (
     <div className="w-full h-full relative bg-black overflow-hidden z-30 animate-in fade-in duration-700">
@@ -937,8 +935,9 @@ const SlideEvent = ({ event, index, dayNumber, pricingItems, isPreview }: any) =
           <div>
             <div className="text-[9px] uppercase tracking-widest text-white/40 mb-1 font-bold font-mono italic">Venue</div>
             {(() => {
-              const venueName = event.venue || event.location || 'TBD'
-              const vLink = (venueName !== 'TBA' && venueName !== 'TBD') ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(venueName)}` : null
+              const rawVenue = event.venue || event.location || 'TBD'
+              const venueName = getVenueDisplayLabel(rawVenue) || 'TBD'
+              const vLink = (venueName !== 'TBA' && venueName !== 'TBD') ? getGoogleMapsUrl(rawVenue, event.city_name) : null
               return vLink ? (
                 <a 
                   href={vLink} 
