@@ -6,6 +6,11 @@ module.exports = async function(api, opts) {
   } = opts;
   const { sortProjectEvents } = require('../utils/sortEvents');
   const { sortTeamRoles } = require('../utils/sortTeamRoles');
+  const {
+    syncProjectPreCalls,
+    syncPreCallAssigneeFromCreativeDirector,
+    getEnrichedProjectPreCalls,
+  } = require('../utils/projectPreCalls');
 
   /* ===================== PERMISSION HELPERS ===================== */
 
@@ -22,7 +27,7 @@ module.exports = async function(api, opts) {
     }
 
     const res = await pool.query(
-      `SELECT p.id, p.project_manager_id, l.assigned_user_id
+      `SELECT p.id, p.project_manager_id, p.creative_director_id, l.assigned_user_id
        FROM projects p
        LEFT JOIN leads l ON l.id = p.lead_id
        ${queryWhere} LIMIT 1`,
@@ -30,7 +35,7 @@ module.exports = async function(api, opts) {
     );
     if (!res.rows.length) return false;
     const row = res.rows[0];
-    return row.assigned_user_id === auth.sub || row.project_manager_id === auth.sub;
+    return row.assigned_user_id === auth.sub || row.project_manager_id === auth.sub || row.creative_director_id === auth.sub;
   }
 
   async function canEditProjectEvent(auth, eventId) {
@@ -40,7 +45,7 @@ module.exports = async function(api, opts) {
     if (!auth.sub) return false;
 
     const res = await pool.query(
-      `SELECT p.project_manager_id, l.assigned_user_id
+      `SELECT p.project_manager_id, p.creative_director_id, l.assigned_user_id
        FROM project_events pe
        JOIN projects p ON p.id = pe.project_id
        LEFT JOIN leads l ON l.id = p.lead_id
@@ -49,7 +54,7 @@ module.exports = async function(api, opts) {
     );
     if (!res.rows.length) return false;
     const row = res.rows[0];
-    return row.assigned_user_id === auth.sub || row.project_manager_id === auth.sub;
+    return row.assigned_user_id === auth.sub || row.project_manager_id === auth.sub || row.creative_director_id === auth.sub;
   }
 
   async function canEditDeliverable(auth, deliverableId) {
@@ -59,7 +64,7 @@ module.exports = async function(api, opts) {
     if (!auth.sub) return false;
 
     const res = await pool.query(
-      `SELECT p.project_manager_id, l.assigned_user_id
+      `SELECT p.project_manager_id, p.creative_director_id, l.assigned_user_id
        FROM project_deliverables pd
        JOIN projects p ON p.id = pd.project_id
        LEFT JOIN leads l ON l.id = p.lead_id
@@ -68,7 +73,7 @@ module.exports = async function(api, opts) {
     );
     if (!res.rows.length) return false;
     const row = res.rows[0];
-    return row.assigned_user_id === auth.sub || row.project_manager_id === auth.sub;
+    return row.assigned_user_id === auth.sub || row.project_manager_id === auth.sub || row.creative_director_id === auth.sub;
   }
 
   async function canEditChecklist(auth, checklistId) {
@@ -78,7 +83,7 @@ module.exports = async function(api, opts) {
     if (!auth.sub) return false;
 
     const res = await pool.query(
-      `SELECT p.project_manager_id, l.assigned_user_id
+      `SELECT p.project_manager_id, p.creative_director_id, l.assigned_user_id
        FROM project_checklist pc
        JOIN projects p ON p.id = pc.project_id
        LEFT JOIN leads l ON l.id = p.lead_id
@@ -87,8 +92,79 @@ module.exports = async function(api, opts) {
     );
     if (!res.rows.length) return false;
     const row = res.rows[0];
-    return row.assigned_user_id === auth.sub || row.project_manager_id === auth.sub;
+    return row.assigned_user_id === auth.sub || row.project_manager_id === auth.sub || row.creative_director_id === auth.sub;
   }
+
+  async function canEditPreCall(auth, preCallId) {
+    if (!auth) return false;
+    const roles = Array.isArray(auth.roles) ? auth.roles : auth.role ? [auth.role] : [];
+    if (roles.includes('admin')) return true;
+    if (!auth.sub) return false;
+
+    const res = await pool.query(
+      `SELECT ppc.assigned_to, p.project_manager_id, p.creative_director_id, l.assigned_user_id
+       FROM project_pre_calls ppc
+       JOIN projects p ON p.id = ppc.project_id
+       LEFT JOIN leads l ON l.id = p.lead_id
+       WHERE ppc.id = $1 LIMIT 1`,
+      [preCallId]
+    );
+    if (!res.rows.length) return false;
+    const row = res.rows[0];
+    return (
+      row.assigned_to === auth.sub ||
+      row.assigned_user_id === auth.sub ||
+      row.project_manager_id === auth.sub ||
+      row.creative_director_id === auth.sub
+    );
+  }
+
+  /* ===================== ASSIGNABLE STAFF ===================== */
+
+  api.get('/projects/assignable-staff', async (req, reply) => {
+    const auth = requireAuth(req, reply)
+    if (!auth) return
+
+    const roles = Array.isArray(auth.roles) ? auth.roles : auth.role ? [auth.role] : []
+    const allowed = roles.some(r => ['admin', 'creative_director', 'sales'].includes(r)) || auth.role === 'admin'
+    if (!allowed) {
+      return reply.code(403).send({ error: 'Forbidden' })
+    }
+
+    const r = await pool.query(
+      `SELECT
+         u.id,
+         u.name,
+         u.nickname,
+         u.role AS legacy_role,
+         u.crew_type,
+         u.operational_role_id,
+         orole.name AS operational_role_name,
+         orole.category AS operational_role_category,
+         u.is_active,
+         COALESCE(array_remove(array_agg(r.key), NULL), '{}') AS roles
+       FROM users u
+       LEFT JOIN operational_roles orole ON orole.id = u.operational_role_id
+       LEFT JOIN user_roles ur ON ur.user_id = u.id
+       LEFT JOIN roles r ON r.id = ur.role_id
+       WHERE u.is_active = true
+       GROUP BY u.id, u.is_active, orole.name, orole.category
+       ORDER BY u.name NULLS LAST, u.id ASC`
+    )
+
+    return r.rows.map(row => ({
+      id: row.id,
+      name: row.name,
+      nickname: row.nickname,
+      role: row.legacy_role,
+      crew_type: row.crew_type,
+      operational_role_id: row.operational_role_id,
+      operational_role_name: row.operational_role_name,
+      operational_role_category: row.operational_role_category,
+      is_active: row.is_active,
+      roles: row.roles,
+    }))
+  })
 
   /* ===================== LIST PROJECTS ===================== */
 
@@ -134,7 +210,28 @@ module.exports = async function(api, opts) {
                 l.discounted_amount,
                 l.amount_quoted,
                 0
-              ) AS amount
+              ) AS amount,
+              (
+                SELECT COUNT(*)::int
+                FROM project_pre_calls ppc
+                WHERE ppc.project_id = p.id AND ppc.is_precall_done = FALSE
+              ) AS open_pre_calls_count,
+              (
+                SELECT ppc.due_date
+                FROM project_pre_calls ppc
+                WHERE ppc.project_id = p.id AND ppc.is_precall_done = FALSE AND ppc.due_date IS NOT NULL
+                ORDER BY ppc.due_date ASC
+                LIMIT 1
+              ) AS next_pre_call_due,
+              (
+                SELECT COUNT(*)::int
+                FROM project_events pe
+                WHERE pe.project_id = p.id
+                  AND (pe.status IS NULL OR pe.status = 'active')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM project_team_assignments pta WHERE pta.project_event_id = pe.id
+                  )
+              ) AS unassigned_events_count
        FROM projects p
        LEFT JOIN users u ON u.id = p.project_manager_id
        LEFT JOIN users u_cd ON u_cd.id = p.creative_director_id
@@ -147,7 +244,7 @@ module.exports = async function(api, opts) {
 
     const isAdmin = Array.isArray(auth.roles) ? auth.roles.includes('admin') : auth.role === 'admin';
     const rows = r.rows.map(row => {
-      const canEdit = isAdmin || (!!auth.sub && (auth.sub === row.assigned_user_id || auth.sub === row.project_manager_id));
+      const canEdit = isAdmin || (!!auth.sub && (auth.sub === row.assigned_user_id || auth.sub === row.project_manager_id || auth.sub === row.creative_director_id));
       return {
         ...row,
         events: sortProjectEvents(row.events),
@@ -212,7 +309,7 @@ module.exports = async function(api, opts) {
     const actualProjectId = project.id
 
     const isAdmin = Array.isArray(auth.roles) ? auth.roles.includes('admin') : auth.role === 'admin';
-    const canEdit = isAdmin || (!!auth.sub && (auth.sub === project.assigned_user_id || auth.sub === project.project_manager_id));
+    const canEdit = isAdmin || (!!auth.sub && (auth.sub === project.assigned_user_id || auth.sub === project.project_manager_id || auth.sub === project.creative_director_id));
     project.can_edit = canEdit;
     project.canEdit = canEdit;
 
@@ -246,9 +343,11 @@ module.exports = async function(api, opts) {
     // Agreed team per event (resolved from active non-superseded quote -> operational_roles)
     let operationalRoles = []
     let eventsWithAgreed = sortedEvents
+    let resolvedAgreedMap = null
     try {
       const { getAgreedTeamByEvent } = require('../utils/getAgreedTeamByEvent')
       const { agreedByEventId, operationalRoles: opRoles } = await getAgreedTeamByEvent(project, sortedEvents, pool)
+      resolvedAgreedMap = agreedByEventId
       operationalRoles = opRoles
       eventsWithAgreed = sortedEvents.map(ev => ({
         ...ev,
@@ -313,6 +412,14 @@ module.exports = async function(api, opts) {
       }
     }
 
+    // Pre-calls (cluster-based 15-day readiness)
+    let preCalls = []
+    try {
+      preCalls = await getEnrichedProjectPreCalls(project, eventsWithAgreed, teamAssignments, resolvedAgreedMap, pool)
+    } catch (pcErr) {
+      req.log.error('Failed to load project pre-calls:', pcErr)
+    }
+
     return {
       success: true,
       data: {
@@ -322,6 +429,7 @@ module.exports = async function(api, opts) {
         operational_roles: operationalRoles,
         deliverables: delRes.rows,
         checklist: checkRes.rows,
+        pre_calls: preCalls,
         invoice,
       }
     }
@@ -350,15 +458,16 @@ module.exports = async function(api, opts) {
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
     let projectRowRes;
     if (uuidRegex.test(id)) {
-      projectRowRes = await pool.query('SELECT id, lead_id FROM projects WHERE id = $1', [id])
+      projectRowRes = await pool.query('SELECT id, lead_id, creative_director_id FROM projects WHERE id = $1', [id])
     } else {
-      projectRowRes = await pool.query('SELECT id, lead_id FROM projects WHERE slug = $1', [id])
+      projectRowRes = await pool.query('SELECT id, lead_id, creative_director_id FROM projects WHERE slug = $1', [id])
     }
     if (!projectRowRes.rows.length) {
       return reply.code(404).send({ error: 'Project not found' })
     }
     const actualProjectId = projectRowRes.rows[0].id
     const leadId = projectRowRes.rows[0].lead_id
+    const previousCreativeDirectorId = projectRowRes.rows[0].creative_director_id || null
 
     const validStatuses = ['upcoming', 'ongoing', 'completed', 'archived']
 
@@ -523,6 +632,15 @@ module.exports = async function(api, opts) {
       )
       updatedProject = r.rows[0]
 
+      if (creative_director_id !== undefined) {
+        await syncPreCallAssigneeFromCreativeDirector(
+          actualProjectId,
+          previousCreativeDirectorId,
+          updatedProject.creative_director_id || null,
+          pool
+        ).catch(err => req.log.error('Failed to sync pre-call assignee from creative director:', err))
+      }
+
       // Sync the new slug and qr token to the gallery_events table if a slug was updated
       if (slug !== undefined) {
         try {
@@ -588,6 +706,7 @@ module.exports = async function(api, opts) {
 
     // Reset invoice verification
     await pool.query('UPDATE invoices SET is_verified = false WHERE project_id = $1', [actualProjectId])
+    await syncProjectPreCalls(actualProjectId).catch(err => req.log.error('Failed to sync pre-calls after event create:', err))
 
     return { success: true, data: r.rows[0] }
   })
@@ -619,6 +738,7 @@ module.exports = async function(api, opts) {
     const projectId = r.rows[0].project_id
     // Reset invoice verification
     await pool.query('UPDATE invoices SET is_verified = false WHERE project_id = $1', [projectId])
+    await syncProjectPreCalls(projectId).catch(err => req.log.error('Failed to sync pre-calls after event update:', err))
 
     return { success: true, data: r.rows[0] }
   })
@@ -648,6 +768,7 @@ module.exports = async function(api, opts) {
 
     // Reset invoice verification
     await pool.query('UPDATE invoices SET is_verified = false WHERE project_id = $1', [projectId])
+    await syncProjectPreCalls(projectId).catch(err => req.log.error('Failed to sync pre-calls after event delete:', err))
 
     return { success: true }
   })
@@ -838,6 +959,135 @@ module.exports = async function(api, opts) {
     return { success: true, data: r.rows[0] }
   })
 
+  /* ===================== PRE-CALLS (CLUSTER READINESS) ===================== */
+
+  api.post('/projects/:id/pre-calls/sync', async (req, reply) => {
+    const auth = requireAuth(req, reply)
+    if (!auth) return
+
+    const { id } = req.params
+    if (!(await canEditProject(auth, id))) {
+      return reply.code(403).send({ error: 'Access denied: You do not have permission to edit this project.' })
+    }
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+    const projRes = await pool.query(
+      uuidRegex.test(id) ? 'SELECT id FROM projects WHERE id = $1' : 'SELECT id FROM projects WHERE slug = $1 OR name = $1',
+      [id]
+    )
+    if (!projRes.rows.length) {
+      return reply.code(404).send({ error: 'Project not found' })
+    }
+
+    await syncProjectPreCalls(projRes.rows[0].id)
+    return { success: true }
+  })
+
+  api.patch('/projects/pre-calls/:preCallId', async (req, reply) => {
+    const auth = requireAuth(req, reply)
+    if (!auth) return
+
+    const { preCallId } = req.params
+    if (!(await canEditPreCall(auth, preCallId))) {
+      return reply.code(403).send({ error: 'Access denied: You do not have permission to update this pre-call.' })
+    }
+
+    const existingRes = await pool.query(`SELECT * FROM project_pre_calls WHERE id = $1`, [preCallId])
+    if (!existingRes.rows.length) {
+      return reply.code(404).send({ error: 'Pre-call not found' })
+    }
+    const existing = existingRes.rows[0]
+
+    const {
+      scheduled_at,
+      notes,
+      status,
+      is_precall_done,
+      checklist_onboarding_override,
+      checklist_questionnaire_override,
+      checklist_crew_override,
+    } = req.body || {}
+
+    const sets = []
+    const params = []
+    const addParam = (val) => { params.push(val); return `$${params.length}` }
+
+    let nextScheduledAt = existing.scheduled_at
+    if (scheduled_at !== undefined) {
+      if (scheduled_at === null || scheduled_at === '') {
+        nextScheduledAt = null
+        sets.push(`scheduled_at = NULL`)
+      } else {
+        const dt = new Date(scheduled_at)
+        if (isNaN(dt.getTime())) {
+          return reply.code(400).send({ error: 'Invalid scheduled_at timestamp' })
+        }
+        nextScheduledAt = dt.toISOString()
+        sets.push(`scheduled_at = ${addParam(nextScheduledAt)}`)
+      }
+    }
+
+    if (notes !== undefined) {
+      sets.push(`notes = ${addParam(notes ? String(notes) : null)}`)
+    }
+
+    const parseOverride = (val) => (val === null ? null : typeof val === 'boolean' ? val : Boolean(val))
+    if (checklist_onboarding_override !== undefined) {
+      sets.push(`checklist_onboarding_override = ${addParam(parseOverride(checklist_onboarding_override))}`)
+    }
+    if (checklist_questionnaire_override !== undefined) {
+      sets.push(`checklist_questionnaire_override = ${addParam(parseOverride(checklist_questionnaire_override))}`)
+    }
+    if (checklist_crew_override !== undefined) {
+      sets.push(`checklist_crew_override = ${addParam(parseOverride(checklist_crew_override))}`)
+    }
+
+    let nextDone = existing.is_precall_done
+    const validStatuses = ['needs_scheduling', 'scheduled', 'completed']
+    if (status !== undefined && !validStatuses.includes(status)) {
+      return reply.code(400).send({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` })
+    }
+
+    if (is_precall_done !== undefined) {
+      nextDone = Boolean(is_precall_done)
+    } else if (status !== undefined) {
+      nextDone = status === 'completed'
+    }
+
+    if (is_precall_done !== undefined || (status !== undefined && (status === 'completed') !== Boolean(existing.is_precall_done))) {
+      sets.push(`is_precall_done = ${addParam(nextDone)}`)
+      if (nextDone) {
+        sets.push(`completed_at = NOW()`)
+        sets.push(`completed_by = ${addParam(auth.sub || null)}`)
+      } else {
+        sets.push(`completed_at = NULL`)
+        sets.push(`completed_by = NULL`)
+      }
+    }
+
+    if (status !== undefined) {
+      const effectiveStatus = nextDone ? 'completed' : status
+      sets.push(`status = ${addParam(effectiveStatus)}`)
+    } else if (is_precall_done !== undefined || scheduled_at !== undefined) {
+      const derivedStatus = nextDone ? 'completed' : nextScheduledAt ? 'scheduled' : 'needs_scheduling'
+      sets.push(`status = ${addParam(derivedStatus)}`)
+    }
+
+    if (sets.length === 0) {
+      return reply.code(400).send({ error: 'No fields to update' })
+    }
+
+    sets.push(`updated_at = NOW()`)
+    params.push(preCallId)
+
+    const upd = await pool.query(
+      `UPDATE project_pre_calls SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`,
+      params
+    )
+
+    return { success: true, data: upd.rows[0] }
+  })
+
   /* ===================== DELETE PROJECT (ADMIN ONLY) ===================== */
 
   api.delete('/projects/:id', async (req, reply) => {
@@ -888,6 +1138,7 @@ module.exports = async function(api, opts) {
         [actualProjectId]
       )
       await client.query('DELETE FROM project_events WHERE project_id = $1', [actualProjectId])
+      await client.query('DELETE FROM project_pre_calls WHERE project_id = $1', [actualProjectId])
       await client.query('DELETE FROM project_deliverables WHERE project_id = $1', [actualProjectId])
       await client.query('DELETE FROM project_checklist WHERE project_id = $1', [actualProjectId])
       await client.query('DELETE FROM projects WHERE id = $1', [actualProjectId])

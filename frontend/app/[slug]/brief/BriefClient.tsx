@@ -267,6 +267,13 @@ export default function BriefClient({ slug, token }: BriefClientProps) {
   const invitations = data?.invitations || []
   const musicReferences = data?.musicReferences || []
   const couple = data?.couple || null
+  const preCallNotes: Array<{
+    id: string
+    cluster_label: string
+    notes: string
+    is_precall_done?: boolean
+  }> = data?.preCallNotes || []
+  const hasPreCallNotes = preCallNotes.length > 0
 
   const eventsWithOptionB = schedules.filter((ev: any) => Boolean(ev.schedule_text && ev.schedule_text.trim()))
   const hasScheduleSection = Boolean(eventsWithOptionB.length > 0 || invitations.length > 0)
@@ -423,6 +430,7 @@ export default function BriefClient({ slug, token }: BriefClientProps) {
   )
 
   const SECTIONS_NAV = [
+    ...(hasPreCallNotes ? [{ id: 'precall-notes', label: 'Call Notes', Icon: Phone, count: preCallNotes.length }] : []),
     { id: 'couple-family', label: 'VIP Family', Icon: Users, count: familyMembers.length },
     ...(hasScheduleSection ? [{ id: 'schedule', label: 'Detailed Notes', Icon: Calendar, count: eventsWithOptionB.length || invitations.length }] : []),
     ...(hasTraditions ? [{ id: 'traditions', label: 'Rituals', Icon: Landmark }] : []),
@@ -647,6 +655,36 @@ export default function BriefClient({ slug, token }: BriefClientProps) {
             </div>
           )}
         </div>
+
+        {/* ─── Final Call Discussion Notes ─── */}
+        {hasPreCallNotes && (
+          <section id="precall-notes" className="bg-white rounded-2xl border border-neutral-200/90 p-5 sm:p-6 shadow-[0_1px_3px_rgba(0,0,0,0.02)] space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-neutral-900 flex items-center gap-2">
+                <Phone className="w-4 h-4 text-neutral-700" />
+                <span>Final Call Discussion Notes</span>
+              </h2>
+              {preCallNotes.length > 1 && (
+                <span className="text-xs font-semibold text-neutral-500 bg-neutral-100 px-2.5 py-0.5 rounded-full">
+                  {preCallNotes.length} Calls
+                </span>
+              )}
+            </div>
+
+            <div className="divide-y divide-neutral-100">
+              {preCallNotes.map((pc) => (
+                <div key={pc.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                  {pc.cluster_label && (
+                    <div className="text-xs font-bold text-neutral-800">{pc.cluster_label}</div>
+                  )}
+                  <p className="text-xs sm:text-sm text-neutral-800 whitespace-pre-wrap leading-relaxed">
+                    {pc.notes}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* ─── 1. The Couple & VIP Family ─── */}
         <section id="couple-family" className="bg-white rounded-2xl border border-neutral-200/90 p-5 sm:p-6 shadow-[0_1px_3px_rgba(0,0,0,0.02)] space-y-5">

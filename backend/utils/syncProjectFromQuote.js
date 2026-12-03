@@ -22,6 +22,7 @@
 
 const { pool } = require('../db')
 const { sortProjectEvents } = require('./sortEvents')
+const { syncProjectPreCalls } = require('./projectPreCalls')
 
 function classifyDeliverableType(name) {
   if (!name) return 'other'
@@ -297,6 +298,8 @@ async function syncProjectFromQuote(versionId, options = {}) {
         [new Date(newStartDate), String(projectId)]
       ).catch(() => {})
     }
+
+    await syncProjectPreCalls(projectId, client)
 
     // ── 6. DELIVERABLES SYNC ──────────────────────────────────────────
     const currentDelsRes = await client.query(

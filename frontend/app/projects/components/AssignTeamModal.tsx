@@ -36,8 +36,8 @@ export default function AssignTeamModal({
   const [error, setError] = useState('')
 
   useEffect(() => {
-    fetch('/api/users', { credentials: 'include' })
-      .then(r => r.json())
+    fetch('/api/projects/assignable-staff', { credentials: 'include' })
+      .then(r => (r.ok ? r.json() : fetch('/api/users', { credentials: 'include' }).then(r2 => r2.json())))
       .then(d => {
         const list = Array.isArray(d) ? d : (d?.data || d?.users || [])
         setUsers(list.filter((u: UserOption) => u.is_active !== false))

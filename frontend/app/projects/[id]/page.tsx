@@ -8,6 +8,7 @@ import useSWR from 'swr'
 import AssignTeamModal from '../components/AssignTeamModal'
 import EditProjectEventModal from '../components/EditProjectEventModal'
 import WeddingVisionReview from '../components/WeddingVisionReview'
+import PreCallsSection from '../components/PreCallsSection'
 import ShareGalleryModal from '@/components/ShareGalleryModal'
 import { sortProjectEvents } from '@/lib/sortEvents'
 import { sortTeamRoles } from '@/lib/sortTeamRoles'
@@ -70,6 +71,7 @@ export default function ProjectDetailPage() {
   const [isDestination, setIsDestination] = useState(false)
   const [creativeDirectorId, setCreativeDirectorId] = useState<string>('')
   const [creativeDirectorOptions, setCreativeDirectorOptions] = useState<UserOption[]>([])
+  const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null)
   const [projNotes, setProjNotes] = useState('')
   const [savingDetails, setSavingDetails] = useState(false)
   const [detailsError, setDetailsError] = useState('')
@@ -191,9 +193,9 @@ export default function ProjectDetailPage() {
       setAuthed(true)
       setUserRole(d.user?.role || '')
       const roles = Array.isArray(d.user?.roles) ? d.user.roles : d.user?.role ? [d.user.role] : []
-      if (roles.includes('admin') || d.user?.role === 'admin') {
-        fetch('/api/users', { credentials: 'include' })
-          .then(r => (r.ok ? r.json() : []))
+      if (roles.some(r => ['admin', 'creative_director', 'sales'].includes(r)) || d.user?.role === 'admin') {
+        fetch('/api/projects/assignable-staff', { credentials: 'include' })
+          .then(r => (r.ok ? r.json() : fetch('/api/users', { credentials: 'include' }).then(r2 => (r2.ok ? r2.json() : []))))
           .then(list => {
             if (!Array.isArray(list)) return
             const cds = list.filter((u: UserOption) => {
@@ -227,7 +229,32 @@ export default function ProjectDetailPage() {
   const teamAssignments = detail?.team_assignments || []
   const deliverables = detail?.deliverables || []
   const checklist = detail?.checklist || []
+  const preCalls = detail?.pre_calls || []
   const invoice = detail?.invoice
+
+  const jumpToEvents = useCallback((eventId?: string) => {
+    const targetId = eventId ? `event-${eventId}` : 'project-events'
+    const el = document.getElementById(targetId) || document.getElementById('project-events')
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      if (eventId) {
+        setHighlightedEventId(eventId)
+        setTimeout(() => {
+          setHighlightedEventId(prev => (prev === eventId ? null : prev))
+        }, 2500)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !detail) return
+    const hash = window.location.hash
+    if (hash && (hash.startsWith('#event-') || hash === '#project-events')) {
+      const eventId = hash.startsWith('#event-') ? hash.replace('#event-', '') : undefined
+      const t = setTimeout(() => jumpToEvents(eventId), 150)
+      return () => clearTimeout(t)
+    }
+  }, [detail, jumpToEvents])
 
   const handleRemoveAssignment = async (eventId: string, assignmentId: string) => {
     setRemovingAssignmentId(assignmentId)
@@ -1421,8 +1448,17 @@ export default function ProjectDetailPage() {
         </div>
       )}
 
+      {/* ══════ PRE-CALLS ══════ */}
+      <PreCallsSection
+        projectId={project.id}
+        preCalls={preCalls}
+        canEdit={project.can_edit !== false}
+        onUpdated={() => mutate()}
+        onJumpToEvents={jumpToEvents}
+      />
+
       {/* ══════ EVENTS ══════ */}
-      <div>
+      <div id="project-events">
         <h2 className="text-sm font-semibold text-[var(--foreground)] mb-3 flex items-center gap-2">
           Events <span className="text-neutral-500 font-normal text-xs">({events.length})</span>
         </h2>
@@ -1470,7 +1506,15 @@ export default function ProjectDetailPage() {
               const allSlotsFilled = agreedTeam !== null && (totalAgreed === 0 || filledCount >= (totalAgreed ?? 0))
 
               return (
-                <div key={ev.id} className="bg-[var(--surface)] rounded-xl border border-[var(--border)] p-4 md:p-5">
+                <div
+                  key={ev.id}
+                  id={`event-${ev.id}`}
+                  className={`bg-[var(--surface)] rounded-xl border p-4 md:p-5 transition-all ${
+                    highlightedEventId === ev.id
+                      ? 'border-amber-500 ring-2 ring-amber-500/25'
+                      : 'border-[var(--border)]'
+                  }`}
+                >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
                     <div className="flex items-center flex-wrap gap-2">
                       <span className="text-sm font-semibold text-[var(--foreground)]">{ev.event_type || 'Event'}</span>
@@ -1717,20 +1761,34 @@ export default function ProjectDetailPage() {
                     <span className="text-[10px] text-neutral-500">{done}/{items.length} done</span>
                   </div>
                   <div className="space-y-1.5">
-                    {items.map(item => (
-                      <label key={item.id} className={`flex items-center gap-3 group p-1.5 rounded-lg hover:bg-[var(--surface-muted)] transition ${project.can_edit === false ? 'cursor-default' : 'cursor-pointer'}`}>
-                        <input
-                          type="checkbox"
-                          disabled={project.can_edit === false}
-                          checked={item.is_completed}
-                          onChange={() => handleChecklistToggle(item)}
-                          className="w-4 h-4 rounded border-[var(--border)] accent-emerald-500 disabled:cursor-not-allowed"
-                        />
-                        <span className={`text-sm transition ${item.is_completed ? 'line-through text-neutral-500' : 'text-[var(--foreground)]'}`}>
-                          {item.title}
-                        </span>
-                      </label>
-                    ))}
+                    {items.map(item => {
+                      const isTeamItem = !item.is_completed && /team assigned|crew assigned/i.test(item.title || '')
+                      return (
+                        <div key={item.id} className="flex items-center justify-between gap-3 p-1.5 rounded-lg hover:bg-[var(--surface-muted)] transition">
+                          <label className={`flex items-center gap-3 flex-1 min-w-0 ${project.can_edit === false ? 'cursor-default' : 'cursor-pointer'}`}>
+                            <input
+                              type="checkbox"
+                              disabled={project.can_edit === false}
+                              checked={item.is_completed}
+                              onChange={() => handleChecklistToggle(item)}
+                              className="w-4 h-4 rounded border-[var(--border)] accent-emerald-500 disabled:cursor-not-allowed shrink-0"
+                            />
+                            <span className={`text-sm transition ${item.is_completed ? 'line-through text-neutral-500' : 'text-[var(--foreground)]'}`}>
+                              {item.title}
+                            </span>
+                          </label>
+                          {isTeamItem && (
+                            <button
+                              type="button"
+                              onClick={() => jumpToEvents()}
+                              className="shrink-0 text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                            >
+                              Assign Crew →
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
               )

@@ -174,6 +174,81 @@ export interface ProjectListItem {
   slug: string | null
   events?: { id?: string; event_type?: string | null; event_date?: string | null; slot?: string | null }[]
   amount?: number | string | null
+  open_pre_calls_count?: number
+  next_pre_call_due?: string | null
+  unassigned_events_count?: number
+}
+
+export interface PreCallUnassignedEvent {
+  id: string
+  event_type: string
+  event_date: string | null
+  filled: number
+  required: number
+}
+
+export interface ProjectPreCall {
+  id: string
+  project_id: string
+  cluster_index: number
+  cluster_label: string
+  cluster_start_date: string | null
+  cluster_end_date: string | null
+  due_date: string | null
+  assigned_to: number | null
+  assigned_to_name: string | null
+  assigned_to_nickname: string | null
+  scheduled_at: string | null
+  status: 'needs_scheduling' | 'scheduled' | 'completed'
+  notes: string | null
+  is_precall_done: boolean
+  completed_at: string | null
+  completed_by: number | null
+  completed_by_name: string | null
+  completed_by_nickname: string | null
+  urgency: 'completed' | 'pending_dates' | 'overdue' | 'due_soon' | 'upcoming'
+  event_ids: string[]
+  events_count: number
+  assign_crew_url: string
+  checklist_summary: {
+    completed: number
+    total: number
+  }
+  checklist: {
+    onboarding: {
+      label: string
+      auto_completed: boolean
+      override: boolean | null
+      is_completed: boolean
+      bride_done: boolean
+      groom_done: boolean
+    }
+    questionnaire: {
+      label: string
+      auto_completed: boolean
+      override: boolean | null
+      is_completed: boolean
+      questionnaire_status: string
+      completed_at: string | null
+    }
+    crew_ready: {
+      label: string
+      auto_completed: boolean
+      override: boolean | null
+      is_completed: boolean
+      filled_slots: number
+      required_slots: number
+      unassigned_event_count: number
+      unassigned_events: PreCallUnassignedEvent[]
+      assign_crew_url: string
+    }
+    pre_call_done: {
+      label: string
+      is_completed: boolean
+      completed_at: string | null
+      completed_by_name: string | null
+    }
+  }
 }
 
 export interface ProjectDetailData {
@@ -183,6 +258,7 @@ export interface ProjectDetailData {
   operational_roles?: OperationalRoleOption[]
   deliverables: Deliverable[]
   checklist: ChecklistItem[]
+  pre_calls?: ProjectPreCall[]
   invoice: Invoice | null
 }
 

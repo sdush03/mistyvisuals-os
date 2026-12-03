@@ -10,6 +10,7 @@
 
 const { pool } = require('../db')
 const { createInvoiceFromSnapshot } = require('./createInvoiceFromSnapshot')
+const { syncProjectPreCalls } = require('./projectPreCalls')
 
 // ── Deliverable type classifier ──────────────────────────────
 function classifyDeliverableType(name) {
@@ -471,6 +472,9 @@ async function createProjectFromLead(leadId, client) {
     )
   }
   console.log(`[projects] Inserted ${parsedEvents.length} project events`)
+
+  await syncProjectPreCalls(projectId, client)
+  console.log(`[projects] Synced cluster pre-calls for project ${projectId}`)
 
   // ── 12. INSERT project_deliverables ────────────────────────
   let hasTypeCol = true;

@@ -1455,6 +1455,21 @@ module.exports = async function(api, opts) {
       console.warn('Could not query couple info in wedding vision payload: ' + cErr.message)
     }
 
+    // Fetch Final Pre-Call Discussion Notes
+    let preCallNotes = []
+    try {
+      const pcRes = await pool.query(
+        `SELECT id, cluster_index, cluster_label, cluster_start_date, cluster_end_date, notes, is_precall_done
+         FROM project_pre_calls
+         WHERE project_id = $1 AND notes IS NOT NULL AND TRIM(notes) <> ''
+         ORDER BY cluster_index ASC`,
+        [project.id]
+      )
+      preCallNotes = pcRes.rows
+    } catch (pcErr) {
+      console.warn('Could not query pre-call notes in wedding vision payload: ' + pcErr.message)
+    }
+
     return {
       project,
       questionnaire,
@@ -1465,7 +1480,8 @@ module.exports = async function(api, opts) {
       invitations: normalizedInvitations,
       musicReferences: musicRes.rows,
       stats,
-      couple
+      couple,
+      preCallNotes
     }
   }
 

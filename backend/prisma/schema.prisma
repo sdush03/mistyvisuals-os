@@ -887,6 +887,48 @@ model project_events {
   projects                 projects                   @relation(fields: [project_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   project_team_assignments project_team_assignments[]
   questionnaire_schedules  questionnaire_schedules[]
+  project_pre_call_events  project_pre_call_events[]
+}
+
+model project_pre_calls {
+  id                               String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project_id                       String                    @db.Uuid
+  cluster_index                    Int
+  cluster_label                    String
+  cluster_start_date               DateTime?                 @db.Date
+  cluster_end_date                 DateTime?                 @db.Date
+  due_date                         DateTime?                 @db.Date
+  assigned_to                      Int?
+  scheduled_at                     DateTime?                 @db.Timestamptz(6)
+  status                           String                    @default("needs_scheduling") @db.VarChar(30)
+  notes                            String?
+  checklist_onboarding_override    Boolean?
+  checklist_questionnaire_override Boolean?
+  checklist_crew_override          Boolean?
+  is_precall_done                  Boolean                   @default(false)
+  completed_at                     DateTime?                 @db.Timestamptz(6)
+  completed_by                     Int?
+  created_at                       DateTime?                 @default(now()) @db.Timestamptz(6)
+  updated_at                       DateTime?                 @default(now()) @db.Timestamptz(6)
+  projects                         projects                  @relation(fields: [project_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  assignee                         users?                    @relation("project_pre_calls_assigned_toTousers", fields: [assigned_to], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  completer                        users?                    @relation("project_pre_calls_completed_byTousers", fields: [completed_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  project_pre_call_events          project_pre_call_events[]
+
+  @@unique([project_id, cluster_index], map: "uq_project_pre_calls_project_cluster")
+  @@index([project_id], map: "idx_project_pre_calls_project_id")
+  @@index([due_date], map: "idx_project_pre_calls_due_date")
+  @@index([assigned_to], map: "idx_project_pre_calls_assigned_to")
+}
+
+model project_pre_call_events {
+  pre_call_id      String            @db.Uuid
+  project_event_id String            @db.Uuid
+  project_pre_calls project_pre_calls @relation(fields: [pre_call_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  project_events   project_events    @relation(fields: [project_event_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([pre_call_id, project_event_id])
+  @@index([project_event_id], map: "idx_project_pre_call_events_event_id")
 }
 
 model project_team_assignments {
@@ -926,6 +968,7 @@ model projects {
   project_checklist                      project_checklist[]
   project_deliverables                   project_deliverables[]
   project_events                         project_events[]
+  project_pre_calls                      project_pre_calls[]
   invoices_projects_invoice_idToinvoices invoices?              @relation("projects_invoice_idToinvoices", fields: [invoice_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   leads                                  leads                  @relation(fields: [lead_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   users                                  users?                 @relation("projects_project_manager_idTousers", fields: [project_manager_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -1159,6 +1202,8 @@ model users {
   project_team_assignments       project_team_assignments[]
   projects                       projects[]                      @relation("projects_project_manager_idTousers")
   creative_director_projects     projects[]                      @relation("projects_creative_director_idTousers")
+  assigned_pre_calls             project_pre_calls[]             @relation("project_pre_calls_assigned_toTousers")
+  completed_pre_calls            project_pre_calls[]             @relation("project_pre_calls_completed_byTousers")
 }
 
 model vendor_bill_attachments {

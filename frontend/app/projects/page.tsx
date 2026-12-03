@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo, useRef } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { getAuth } from '@/lib/authClient'
 import type { ProjectListItem } from './components/types'
 import { STATUS_COLORS } from './components/types'
@@ -32,6 +33,7 @@ function formatDateRange(start: string | null, end: string | null): string {
 }
 
 export default function ProjectsPage() {
+  const router = useRouter()
   const [loading, setLoading] = useState(true)
   const [projects, setProjects] = useState<ProjectListItem[]>([])
   const [error, setError] = useState('')
@@ -222,17 +224,59 @@ export default function ProjectsPage() {
                 )}
               </div>
 
-              {/* PM / Assigned Rep */}
-              {(project.project_manager_name || project.assigned_user_name) && (
-                <div className="mt-3 pt-3 border-t border-[var(--border)] text-[11px] text-neutral-500 flex items-center justify-between">
-                  {project.project_manager_name ? (
-                    <span>PM: <span className="text-neutral-400 font-medium">{project.project_manager_nickname || project.project_manager_name}</span></span>
-                  ) : <span />}
-                  {project.assigned_user_name && (
-                    <span>Rep: <span className="text-neutral-400 font-medium">{project.assigned_user_name}</span></span>
-                  )}
-                </div>
-              )}
+              {/* PM / CD / Assigned Rep & Pre-Call Readiness */}
+              {(() => {
+                const hasPeople = Boolean(project.project_manager_name || project.creative_director_name || project.assigned_user_name)
+                const hasPreCallInfo = project.status !== 'completed' && project.status !== 'archived' && ((project.open_pre_calls_count || 0) > 0 || (project.unassigned_events_count || 0) > 0)
+                if (!hasPeople && !hasPreCallInfo) return null
+                return (
+                  <div className="mt-3 pt-3 border-t border-[var(--border)] space-y-2 text-xs text-neutral-600">
+                    {hasPeople && (
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-3 flex-wrap">
+                          {project.creative_director_name && (
+                            <span>CD: <span className="text-[var(--foreground)] font-medium">{project.creative_director_nickname || project.creative_director_name}</span></span>
+                          )}
+                          {project.project_manager_name && (
+                            <span>PM: <span className="text-[var(--foreground)] font-medium">{project.project_manager_nickname || project.project_manager_name}</span></span>
+                          )}
+                        </div>
+                        {project.assigned_user_name && (
+                          <span>Rep: <span className="text-[var(--foreground)] font-medium">{project.assigned_user_name}</span></span>
+                        )}
+                      </div>
+                    )}
+
+                    {hasPreCallInfo && (
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        {project.next_pre_call_due ? (
+                          <span className="px-2 py-0.5 rounded-md bg-blue-500/12 text-blue-700 dark:text-blue-400 border border-blue-500/25 font-medium tabular-nums">
+                            Pre-Call Due {formatDate(project.next_pre_call_due)}
+                          </span>
+                        ) : (project.open_pre_calls_count || 0) > 0 ? (
+                          <span className="px-2 py-0.5 rounded-md bg-neutral-500/12 text-neutral-600 border border-neutral-500/25 font-medium">
+                            {project.open_pre_calls_count} Pre-Call pending
+                          </span>
+                        ) : <span />}
+
+                        {(project.unassigned_events_count || 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              router.push(`/projects/${project.slug || project.id}#project-events`)
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-semibold hover:bg-amber-500/25 transition cursor-pointer"
+                          >
+                            Assign Crew ({project.unassigned_events_count}) →
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
             </Link>
           ))}
         </div>
