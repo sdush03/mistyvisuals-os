@@ -40,7 +40,8 @@ for f in "$MIGRATIONS_DIR"/*.sql; do
        [ "$fname" = "20260422_create_smart_notification_log.sql" ] || \
        [ "$fname" = "20260501_create_projects.sql" ] || \
        [ "$fname" = "20260719_add_gallery_join_codes.sql" ] || \
-       [ "$fname" = "20261106_add_questionnaire_family_groups.sql" ]; then
+       [ "$fname" = "20261106_add_questionnaire_family_groups.sql" ] || \
+       [ "$fname" = "20261206_remove_legacy_crew_roles.sql" ]; then
       allow_drop=1
     fi
     if grep -Eiv "\\bdrop\\s+(not\\s+null|default)\\b" "$f" | grep -Eiq "\\b(drop|truncate)\\b|\\bdelete\\s+from\\b"; then
