@@ -267,8 +267,8 @@ module.exports = async function adminRoutes(fastify, opts) {
     const finalName = name != null ? String(name).trim() : existing.name
     if (!finalName) return reply.code(400).send({ error: 'Name is required' })
 
-    const finalEmail = email != null ? normalizeUserEmail(email) : existing.email
-    const finalPhone = phone != null ? normalizeUserPhone(phone) : existing.phone
+    const finalEmail = email !== undefined ? normalizeUserEmail(email) : existing.email
+    const finalPhone = phone !== undefined ? normalizeUserPhone(phone) : existing.phone
     if (!finalPhone) {
       return reply.code(400).send({ error: 'Phone is required (10 digits or +91XXXXXXXXXX)' })
     }
@@ -280,7 +280,7 @@ module.exports = async function adminRoutes(fastify, opts) {
     })
     if (uniquenessError) return reply.code(400).send({ error: uniquenessError })
 
-    const rolesList = Array.isArray(roles) ? roles.map(r => String(r)) : null
+    const rolesList = Array.isArray(roles) ? Array.from(new Set(roles.map(r => String(r)))) : null
     const existingRolesRes = await pool.query(
       `SELECT r.key
        FROM user_roles ur
@@ -299,8 +299,20 @@ module.exports = async function adminRoutes(fastify, opts) {
     if (isProtectedAdminUser(existing) && is_active === false) {
       return reply.code(400).send({ error: 'This user cannot be disabled' })
     }
+    let roleRows = null
+    if (rolesList) {
+      const roleRes = await pool.query(
+        `SELECT id, key FROM roles WHERE key = ANY($1::text[])`,
+        [rolesList]
+      )
+      if (roleRes.rows.length !== rolesList.length) {
+        return reply.code(400).send({ error: 'One or more roles are invalid' })
+      }
+      roleRows = roleRes.rows
+    }
+    // users.role has CHECK (role IN ('admin', 'sales')); multi-role assignments live in user_roles
     const legacyRole = rolesList
-      ? (rolesList.includes('admin') ? 'admin' : rolesList.includes('sales') ? 'sales' : rolesList[0] || 'crew')
+      ? (rolesList.includes('admin') ? 'admin' : 'sales')
       : existing.role
     const nextLoginEnabled =
       is_login_enabled == null
@@ -347,9 +359,9 @@ module.exports = async function adminRoutes(fastify, opts) {
         finalName,
         finalEmail,
         finalPhone,
-        nickname != null ? String(nickname).trim() : existing.nickname,
-        job_title != null ? String(job_title).trim() : existing.job_title,
-        profile_photo != null ? String(profile_photo) : existing.profile_photo,
+        nickname !== undefined ? (String(nickname || '').trim() || null) : existing.nickname,
+        job_title !== undefined ? (String(job_title || '').trim() || null) : existing.job_title,
+        profile_photo !== undefined ? (profile_photo ? String(profile_photo) : null) : existing.profile_photo,
         nextCrewType,
         nextOperationalRoleId,
         nextLoginEnabled,
@@ -360,16 +372,9 @@ module.exports = async function adminRoutes(fastify, opts) {
     )
     const row = updated.rows[0]
 
-    if (rolesList) {
-      const roleRows = await pool.query(
-        `SELECT id, key FROM roles WHERE key = ANY($1::text[])`,
-        [rolesList]
-      )
-      if (roleRows.rows.length !== rolesList.length) {
-        return reply.code(400).send({ error: 'One or more roles are invalid' })
-      }
+    if (roleRows) {
       await pool.query('DELETE FROM user_roles WHERE user_id=$1', [id])
-      for (const roleRow of roleRows.rows) {
+      for (const roleRow of roleRows) {
         await pool.query(
           `INSERT INTO user_roles (user_id, role_id)
            VALUES ($1, $2)
