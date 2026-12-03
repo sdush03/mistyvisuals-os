@@ -224,28 +224,41 @@ export default function ProjectsPage() {
                 )}
               </div>
 
-              {/* PM / CD / Assigned Rep & Pre-Call Readiness */}
+              {/* CD (left) / PM / Sales (right) & Pre-Call Readiness */}
               {(() => {
-                const hasPeople = Boolean(project.project_manager_name || project.creative_director_name || project.assigned_user_name)
                 const hasPreCallInfo = project.status !== 'completed' && project.status !== 'archived' && ((project.open_pre_calls_count || 0) > 0 || (project.unassigned_events_count || 0) > 0)
-                if (!hasPeople && !hasPreCallInfo) return null
                 return (
                   <div className="mt-3 pt-3 border-t border-[var(--border)] space-y-2 text-xs text-neutral-600">
-                    {hasPeople && (
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-3 flex-wrap">
-                          {project.creative_director_name && (
-                            <span>CD: <span className="text-[var(--foreground)] font-medium">{project.creative_director_nickname || project.creative_director_name}</span></span>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-3 flex-wrap">
+                        <span>
+                          CD:{' '}
+                          {project.creative_director_name ? (
+                            <span className="text-[var(--foreground)] font-medium">
+                              {project.creative_director_nickname || project.creative_director_name}
+                            </span>
+                          ) : (
+                            <span className="text-neutral-500">Unassigned</span>
                           )}
-                          {project.project_manager_name && (
-                            <span>PM: <span className="text-[var(--foreground)] font-medium">{project.project_manager_nickname || project.project_manager_name}</span></span>
-                          )}
-                        </div>
-                        {project.assigned_user_name && (
-                          <span>Rep: <span className="text-[var(--foreground)] font-medium">{project.assigned_user_name}</span></span>
+                        </span>
+                        {project.project_manager_name && (
+                          <span>
+                            PM:{' '}
+                            <span className="text-[var(--foreground)] font-medium">
+                              {project.project_manager_nickname || project.project_manager_name}
+                            </span>
+                          </span>
                         )}
                       </div>
-                    )}
+                      {project.assigned_user_name && (
+                        <span>
+                          Sales:{' '}
+                          <span className="text-[var(--foreground)] font-medium">
+                            {project.assigned_user_name}
+                          </span>
+                        </span>
+                      )}
+                    </div>
 
                     {hasPreCallInfo && (
                       <div className="flex items-center justify-between gap-2 flex-wrap">
