@@ -7,6 +7,40 @@ module.exports = async function(api, opts) {
     pool,
   } = opts;
 
+  const TBA_SENTINEL_DATE = '2099-01-01'
+
+  function resolveEventDate(value, dateStatus) {
+    if (value === undefined || value === null) {
+      return dateStatus === 'tba' ? TBA_SENTINEL_DATE : null
+    }
+    if (value instanceof Date) {
+      if (Number.isNaN(value.getTime())) {
+        return dateStatus === 'tba' ? TBA_SENTINEL_DATE : null
+      }
+      return normalizeDateValue(value)
+    }
+    const trimmed = String(value).trim()
+    if (!trimmed || trimmed.toUpperCase() === 'TBD' || trimmed.toUpperCase() === 'TBA') {
+      return dateStatus === 'tba' ? TBA_SENTINEL_DATE : null
+    }
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      const ymd = trimmed.slice(0, 10)
+      const parsed = new Date(`${ymd}T00:00:00Z`)
+      return Number.isNaN(parsed.getTime()) ? null : ymd
+    }
+    const parsed = new Date(trimmed)
+    if (!Number.isNaN(parsed.getTime())) {
+      return normalizeDateValue(parsed)
+    }
+    return null
+  }
+
+  function normalizeTimeValue(value) {
+    if (!value) return null
+    const str = String(value)
+    return str.length >= 5 ? str.slice(0, 5) : str
+  }
+
   /* ===================== EVENTS ===================== */
 
   api.post('/leads/:id/events', async (req, reply) => {
@@ -40,35 +74,19 @@ module.exports = async function(api, opts) {
       return reply.code(400).send({ error: 'Converted leads cannot be edited' })
     }
 
-    const normalizeEventDate = (value) => {
-      if (!value) return null
-      if (value instanceof Date) {
-        const year = value.getFullYear()
-        const month = String(value.getMonth() + 1).padStart(2, '0')
-        const day = String(value.getDate()).padStart(2, '0')
-        return `${year}-${month}-${day}`
+    const validDateStatus = ['confirmed', 'tentative', 'tba'].includes(date_status) ? date_status : 'confirmed'
+    const normalizedEventDate = resolveEventDate(event_date, validDateStatus)
+    if (!normalizedEventDate) {
+      return reply.code(400).send({ error: 'Event date is required' })
+    }
+    if (pax !== undefined && pax !== null && pax !== '') {
+      const parsedPax = Number(pax)
+      if (!Number.isInteger(parsedPax) || parsedPax < 0) {
+        return reply.code(400).send({ error: 'Pax must be a non-negative whole number' })
       }
-      const str = String(value)
-      if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10)
-      const parsed = new Date(str)
-      if (!Number.isNaN(parsed.getTime())) {
-        const year = parsed.getFullYear()
-        const month = String(parsed.getMonth() + 1).padStart(2, '0')
-        const day = String(parsed.getDate()).padStart(2, '0')
-        return `${year}-${month}-${day}`
-      }
-      return str.slice(0, 10)
     }
 
-    const validDateStatus = ['confirmed', 'tentative', 'tba'].includes(date_status) ? date_status : 'confirmed'
-    let normalizedEventDate = normalizeEventDate(event_date)
-    if (!normalizedEventDate) {
-      if (validDateStatus === 'tba') {
-        normalizedEventDate = '2099-01-01'
-      } else {
-        return reply.code(400).send({ error: 'Event date is required' })
-      }
-    }
+    try {
 
     // 🔹 Get primary city (fallback)
     const primaryCityRes = await pool.query(
@@ -126,7 +144,7 @@ module.exports = async function(api, opts) {
       {
         log_type: 'activity',
         event_id: r.rows[0]?.id || null,
-        event_date: normalizeEventDate(r.rows[0]?.event_date || normalizedEventDate) || null,
+        event_date: normalizeDateValue(r.rows[0]?.event_date || normalizedEventDate) || null,
         slot: r.rows[0]?.slot || slot || null,
         event_name: r.rows[0]?.event_type || event_type || null,
         city_name: cityName,
@@ -146,6 +164,10 @@ module.exports = async function(api, opts) {
           'Each city should have at least one linked event before moving the lead forward.',
         ],
     }
+    } catch (err) {
+      req.log.error(err)
+      return reply.code(500).send({ error: err?.message || 'Failed to add event' })
+    }
   })
 
 
@@ -162,47 +184,32 @@ module.exports = async function(api, opts) {
       return reply.code(400).send({ error: 'Venue must be 150 characters or fewer' })
     }
 
-    if (event_date) event_date = event_date.slice(0, 10)
-
-    const current = await pool.query(
-      `SELECT * FROM lead_events WHERE id=$1 AND lead_id=$2`,
-      [eventId, id]
-    )
-
-    if (!current.rows.length)
-      return reply.code(404).send({ error: 'Event not found' })
-
-    const e = current.rows[0]
-    const normalizeDateValue = (value) => {
-      if (!value) return null
-      if (value instanceof Date) {
-        const year = value.getFullYear()
-        const month = String(value.getMonth() + 1).padStart(2, '0')
-        const day = String(value.getDate()).padStart(2, '0')
-        return `${year}-${month}-${day}`
+    if (pax !== undefined && pax !== null && pax !== '') {
+      const parsedPax = Number(pax)
+      if (!Number.isInteger(parsedPax) || parsedPax < 0) {
+        return reply.code(400).send({ error: 'Pax must be a non-negative whole number' })
       }
-      const str = String(value)
-      if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10)
-      const parsed = new Date(str)
-      if (!Number.isNaN(parsed.getTime())) {
-        const year = parsed.getFullYear()
-        const month = String(parsed.getMonth() + 1).padStart(2, '0')
-        const day = String(parsed.getDate()).padStart(2, '0')
-        return `${year}-${month}-${day}`
+    }
+
+    try {
+      const current = await pool.query(
+        `SELECT * FROM lead_events WHERE id=$1 AND lead_id=$2`,
+        [eventId, id]
+      )
+
+      if (!current.rows.length)
+        return reply.code(404).send({ error: 'Event not found' })
+
+      const e = current.rows[0]
+      const validDateStatus = date_status !== undefined
+        ? (['confirmed', 'tentative', 'tba'].includes(date_status) ? date_status : e.date_status)
+        : e.date_status
+
+      const rawNextDate = event_date !== undefined ? event_date : e.event_date
+      const nextEventDate = resolveEventDate(rawNextDate, validDateStatus)
+      if (!nextEventDate) {
+        return reply.code(400).send({ error: 'Event date is required' })
       }
-      return str.slice(0, 10)
-    }
-    const normalizeTimeValue = (value) => {
-      if (!value) return null
-      const str = String(value)
-      return str.length >= 5 ? str.slice(0, 5) : str
-    }
-     const validDateStatus = date_status !== undefined ? (['confirmed', 'tentative', 'tba'].includes(date_status) ? date_status : e.date_status) : e.date_status
-     
-     let nextEventDate = event_date !== undefined ? event_date : e.event_date
-     if (!nextEventDate && validDateStatus === 'tba') {
-       nextEventDate = '2099-01-01'
-     }
      
      const nextValues = {
       event_date: nextEventDate,
@@ -299,16 +306,20 @@ module.exports = async function(api, opts) {
       ]
     )
 
-    if (Object.keys(changes).length) {
-      await logLeadActivity(
-        id,
-        'event_update',
-        { log_type: 'activity', event_id: eventId, changes },
-        auth?.sub || null
-      )
-    }
+      if (Object.keys(changes).length) {
+        await logLeadActivity(
+          id,
+          'event_update',
+          { log_type: 'activity', event_id: eventId, changes },
+          auth?.sub || null
+        )
+      }
 
-    return r.rows[0]
+      return r.rows[0]
+    } catch (err) {
+      req.log.error(err)
+      return reply.code(500).send({ error: err?.message || 'Failed to update event' })
+    }
   })
 
   api.delete('/leads/:id/events/:eventId', async (req, reply) => {
@@ -333,26 +344,34 @@ module.exports = async function(api, opts) {
     // City-event linkage validated during status transitions, not here
     // This allows users to freely delete events and fix cities afterward
 
-    await pool.query(
-      'DELETE FROM lead_events WHERE id=$1 AND lead_id=$2',
-      [eventId, id]
-    )
-    if (eventInfo) {
-      await logLeadActivity(
-        id,
-        'event_delete',
-        {
-          log_type: 'activity',
-          event_id: eventInfo.id,
-          event_date: eventInfo.event_date ? normalizeDateValue(eventInfo.event_date) : null,
-          slot: eventInfo.slot || null,
-          event_name: eventInfo.event_type || null,
-          city_name: eventInfo.city_name || null,
-        },
-        auth?.sub || null
+    try {
+      await pool.query(
+        'DELETE FROM lead_events WHERE id=$1 AND lead_id=$2',
+        [eventId, id]
       )
+      if (eventInfo) {
+        await logLeadActivity(
+          id,
+          'event_delete',
+          {
+            log_type: 'activity',
+            event_id: eventInfo.id,
+            event_date: eventInfo.event_date ? normalizeDateValue(eventInfo.event_date) : null,
+            slot: eventInfo.slot || null,
+            event_name: eventInfo.event_type || null,
+            city_name: eventInfo.city_name || null,
+          },
+          auth?.sub || null
+        )
+      }
+      return { success: true }
+    } catch (err) {
+      if (err?.code === '23503') {
+        return reply.code(409).send({ error: 'This event is linked to a project and cannot be deleted.' })
+      }
+      req.log.error(err)
+      return reply.code(500).send({ error: err?.message || 'Unable to delete this event. Please try again.' })
     }
-    return { success: true }
   })
 
 

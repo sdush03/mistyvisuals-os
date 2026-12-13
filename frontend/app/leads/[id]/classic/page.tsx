@@ -857,19 +857,24 @@ export default function SalesLeadPage() {
   }
 
   const startEventsEdit = (opts?: { validCityIds?: Set<number> }) => {
-    const existing = (enrichment?.events || []).map((e: any) => ({
-      ...e,
-      __tempId: `event-${e.id}`,
-      event_date: toDateOnly(e.event_date),
-      slot: e.slot || '',
-      start_time: toTimeOnly(e.start_time),
-      end_time: toTimeOnly(e.end_time),
-      event_type: e.event_type || '',
-      pax: e.pax ?? '',
-      venue: e.venue || '',
-      description: e.description || '',
-      city_id: e.city_id ?? null,
-    }))
+    const existing = (enrichment?.events || []).map((e: any) => {
+      const dateStr = toDateOnly(e.event_date)
+      const isTba = e.date_status === 'tba' || dateStr === 'TBD'
+      return {
+        ...e,
+        __tempId: `event-${e.id}`,
+        date_status: isTba ? 'tba' : (e.date_status || 'confirmed'),
+        event_date: isTba ? '' : dateStr,
+        slot: e.slot || '',
+        start_time: toTimeOnly(e.start_time),
+        end_time: toTimeOnly(e.end_time),
+        event_type: e.event_type || '',
+        pax: e.pax ?? '',
+        venue: e.venue || '',
+        description: e.description || '',
+        city_id: e.city_id ?? null,
+      }
+    })
     const normalized = normalizeEventRows(existing).map(row => ({ ...row }))
     const nextErrors: Record<string, Record<string, string>> = {}
     const invalidKeys: string[] = []
@@ -914,7 +919,8 @@ export default function SalesLeadPage() {
     const fixedCityKeys: string[] = []
     activeRows.forEach(row => {
       const rowErrors: Record<string, string> = {}
-      if (!row.event_date && row.date_status !== 'tba') rowErrors.event_date = 'Required'
+      const hasValidDate = Boolean(row.event_date && row.event_date !== 'TBD')
+      if (!hasValidDate && row.date_status !== 'tba') rowErrors.event_date = 'Required'
       if (!row.slot) rowErrors.slot = 'Required'
       if (!row.event_type) rowErrors.event_type = 'Required'
       if (row.event_type && String(row.event_type).trim().length > 50) {
@@ -973,8 +979,15 @@ export default function SalesLeadPage() {
         const rowCityId = toCityId(row.city_id)
         const resolvedCityId =
           requiresFix ? rowCityId ?? fallbackCityId : rowCityId ?? resolvedDefaultCityId
+        const normalizedDateStatus = row.date_status || 'confirmed'
+        const normalizedEventDate =
+          normalizedDateStatus === 'tba'
+            ? '2099-01-01'
+            : row.event_date === 'TBD'
+              ? ''
+              : row.event_date
         const payload = {
-          event_date: row.event_date,
+          event_date: normalizedEventDate,
           slot: row.slot,
           start_time: row.start_time || null,
           end_time: row.end_time || null,
@@ -985,7 +998,7 @@ export default function SalesLeadPage() {
           venue_metadata: row.venue_metadata || null,
           description: row.description || '',
           city_id: resolvedCityId,
-          date_status: row.date_status || 'confirmed',
+          date_status: normalizedDateStatus,
         }
 
         if (row.id) {
@@ -6310,6 +6323,35 @@ export default function SalesLeadPage() {
       )}
 
 
+
+      {pendingEventDelete && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl">
+            <div className="text-lg font-semibold">Delete event?</div>
+            <div className="mt-2 text-sm text-neutral-700">
+              Are you sure you want to delete this event? Click Save to apply this change.
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button className={buttonOutline} onClick={() => setPendingEventDelete(null)}>
+                Cancel
+              </button>
+              <button
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-100"
+                onClick={() => {
+                  const index = eventsDraft.findIndex((r, idx) => getEventRowKey(r, idx) === pendingEventDelete)
+                  const row = index >= 0 ? eventsDraft[index] : null
+                  if (row) {
+                    removeEventRow(index, row)
+                  }
+                  setPendingEventDelete(null)
+                }}
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {eventDeleteError && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
