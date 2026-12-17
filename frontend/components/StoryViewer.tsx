@@ -39,6 +39,134 @@ const getTierList = (draftData: any) => {
   return { tiers, isTiered }
 }
 
+const isVideoAsset = (src?: string | null) =>
+  Boolean(src && (src.includes('.mp4') || src.includes('.webm') || src.includes('/api/videos/file')))
+
+function BackgroundMedia({
+  src,
+  className = '',
+  shouldLoad = true,
+  isPlaying = true,
+  priority = false,
+  onReady,
+}: {
+  src?: string | null
+  className?: string
+  shouldLoad?: boolean
+  isPlaying?: boolean
+  priority?: boolean
+  onReady?: () => void
+}) {
+  const [loaded, setLoaded] = useState(false)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+  const vidRef = useRef<HTMLVideoElement | null>(null)
+  const readyFiredRef = useRef(false)
+
+  const markReady = () => {
+    setLoaded(true)
+    if (!readyFiredRef.current) {
+      readyFiredRef.current = true
+      onReady?.()
+    }
+  }
+
+  useEffect(() => {
+    if (!shouldLoad || !src) return
+    if (!isVideoAsset(src) && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      markReady()
+    }
+  }, [shouldLoad, src])
+
+  useEffect(() => {
+    const v = vidRef.current
+    if (!v) return
+    if (isPlaying && shouldLoad) {
+      v.play().catch(() => {})
+    } else {
+      v.pause()
+    }
+  }, [isPlaying, shouldLoad])
+
+  if (!src || !shouldLoad) return null
+
+  if (isVideoAsset(src)) {
+    return (
+      <video
+        ref={vidRef}
+        src={src}
+        autoPlay={isPlaying}
+        loop
+        muted
+        playsInline
+        preload={priority || isPlaying ? 'auto' : 'metadata'}
+        onLoadedData={markReady}
+        onError={markReady}
+        className={`${className} transition-opacity duration-500 ${loaded ? '' : 'opacity-0'}`}
+      />
+    )
+  }
+
+  return (
+    <img
+      ref={imgRef}
+      src={src}
+      alt=""
+      loading={priority || shouldLoad ? 'eager' : 'lazy'}
+      decoding="async"
+      fetchPriority={priority ? 'high' : 'auto'}
+      onLoad={markReady}
+      onError={markReady}
+      className={`${className} transition-opacity duration-500 ${loaded ? '' : 'opacity-0'}`}
+    />
+  )
+}
+
+function MoodboardTile({
+  url,
+  index,
+  shouldLoad,
+  onClick,
+}: {
+  url: string
+  index: number
+  shouldLoad: boolean
+  onClick: (e: React.MouseEvent) => void
+}) {
+  const [loaded, setLoaded] = useState(false)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+
+  useEffect(() => {
+    if (shouldLoad && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      setLoaded(true)
+    }
+  }, [shouldLoad, url])
+
+  return (
+    <div
+      className={`cursor-pointer active:scale-95 transition-all duration-300 rounded-xl overflow-hidden border border-white/5 shadow-2xl ${
+        loaded ? 'bg-transparent' : 'bg-white/[0.06] min-h-[140px] animate-pulse'
+      }`}
+      onClick={onClick}
+    >
+      {shouldLoad && (
+        <img
+          ref={imgRef}
+          src={url}
+          alt=""
+          loading={index < 6 ? 'eager' : 'lazy'}
+          decoding="async"
+          fetchPriority={index < 4 ? 'high' : 'auto'}
+          onLoad={() => setLoaded(true)}
+          onError={() => setLoaded(true)}
+          className={`w-full rounded-xl object-cover transition-opacity duration-300 ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+    </div>
+  )
+}
+
 export default function StoryViewer({
   snapshot,
   accepted = false,
@@ -50,6 +178,22 @@ export default function StoryViewer({
   const containerRef = useRef<HTMLDivElement>(null)
   const [currentIndex, setCurrentIndex] = useState(0)
   const [isOverlayOpen, setIsOverlayOpen] = useState(false)
+  const [coverReady, setCoverReady] = useState(false)
+  const [visitedSlides, setVisitedSlides] = useState<Set<number>>(() => new Set([0]))
+
+  useEffect(() => {
+    setVisitedSlides((prev) => {
+      if (prev.has(currentIndex)) return prev
+      const next = new Set(prev)
+      next.add(currentIndex)
+      return next
+    })
+  }, [currentIndex])
+
+  useEffect(() => {
+    const t = setTimeout(() => setCoverReady(true), 600)
+    return () => clearTimeout(t)
+  }, [])
 
   // Content protection — block saving/copying on client-facing pages
   useEffect(() => {
@@ -192,31 +336,45 @@ export default function StoryViewer({
     return all
   }, [moodboard, portraits])
 
+  const slideShouldLoad = (idx: number) => {
+    if (idx === 0) return true
+    if (idx === 1) return coverReady || currentIndex >= 1 || visitedSlides.has(1)
+    return visitedSlides.has(idx) || Math.abs(idx - currentIndex) <= 1
+  }
+
   const slides = [
-    <SlideCover key="cover" hero={_hero} sortedEvents={sortedEvents} />,
+    <SlideCover key="cover" hero={_hero} sortedEvents={sortedEvents} isActive={currentIndex === 0} onCoverReady={() => setCoverReady(true)} />,
     <SlideMoodboard
       key="moodboard"
       moodboard={mixedPhotos}
       isActive={currentIndex === 1}
+      shouldLoad={slideShouldLoad(1)}
       background={_hero?.coverImageUrl}
       onLightboxOpenChange={setIsOverlayOpen}
     />,
-    ...sortedEvents.map((ev: any, idx: number) => (
-      <SlideEvent
-        key={`ev-${idx}`}
-        event={ev}
-        index={idx}
-        dayNumber={dayNumbers[ev?.id || ev?.name || idx]}
-        pricingItems={pricingItems}
-        isPreview={isPreview}
-      />
-    )),
+    ...sortedEvents.map((ev: any, idx: number) => {
+      const slideIdx = 2 + idx
+      return (
+        <SlideEvent
+          key={`ev-${idx}`}
+          event={ev}
+          index={idx}
+          dayNumber={dayNumbers[ev?.id || ev?.name || idx]}
+          pricingItems={pricingItems}
+          isPreview={isPreview}
+          isActive={currentIndex === slideIdx}
+          shouldLoad={slideShouldLoad(slideIdx)}
+        />
+      )
+    }),
     <SlideDeliverables
       key="deliverables"
       deliverables={pricingItems.filter((i: any) => i.itemType === 'DELIVERABLE')}
       background={draft.whatsIncludedBackground || _hero?.coverImageUrl}
       token={token}
       offeredAddonIds={draft.offeredAddons || []}
+      isActive={currentIndex === 2 + sortedEvents.length}
+      shouldLoad={slideShouldLoad(2 + sortedEvents.length)}
     />,
     ...(testimonials.length > 0 ? [<SlideTestimonials key="testimonials" testimonials={testimonials} trackEvent={(type: string, data: any) => queueEvent(type, data)} />] : []),
     <SlideInvestment
@@ -231,10 +389,18 @@ export default function StoryViewer({
       onAccept={onAccept}
       background={_hero?.coverImageUrl}
       token={token}
+      shouldLoad={slideShouldLoad(2 + sortedEvents.length + 1 + (testimonials.length > 0 ? 1 : 0))}
       onOverlayOpenChange={setIsOverlayOpen}
       trackEvent={(type: string, data: any) => queueEvent(type, data)}
     />,
-    <SlideConnect key="connect" contactData={draft.contactInfo} background={draft.connectCoverImageUrl || draft.hero?.coverImageUrl} trackEvent={(type: string, data: any) => queueEvent(type, data)} />,
+    <SlideConnect
+      key="connect"
+      contactData={draft.contactInfo}
+      background={draft.connectCoverImageUrl || draft.hero?.coverImageUrl}
+      isActive={currentIndex === 2 + sortedEvents.length + 2 + (testimonials.length > 0 ? 1 : 0)}
+      shouldLoad={slideShouldLoad(2 + sortedEvents.length + 2 + (testimonials.length > 0 ? 1 : 0))}
+      trackEvent={(type: string, data: any) => queueEvent(type, data)}
+    />,
   ]
 
   // === Engagement Tracking ===
@@ -526,9 +692,8 @@ export default function StoryViewer({
   )
 }
 
-const SlideCover = ({ hero, sortedEvents }: { hero: any, sortedEvents: any[] }) => {
+const SlideCover = ({ hero, sortedEvents, isActive = true, onCoverReady }: { hero: any, sortedEvents: any[], isActive?: boolean, onCoverReady?: () => void }) => {
   const imageSrc = hero?.coverImageUrl || hero?.cover_image_url
-  const isVideo = imageSrc && (imageSrc.includes('.mp4') || imageSrc.includes('.webm') || imageSrc.includes('/api/videos/file'))
   
   // handle names
   const bride = (hero?.brideName || '').trim()
@@ -551,13 +716,14 @@ const SlideCover = ({ hero, sortedEvents }: { hero: any, sortedEvents: any[] }) 
 
   return (
     <div className="w-full h-full relative bg-neutral-950 flex flex-col overflow-hidden z-20">
-      {imageSrc && (
-        isVideo ? (
-          <video src={imageSrc} autoPlay loop muted playsInline className="absolute inset-0 w-full h-full object-cover opacity-80" />
-        ) : (
-          <img src={imageSrc} alt="" className="absolute inset-0 w-full h-full object-cover opacity-80" />
-        )
-      )}
+      <BackgroundMedia
+        src={imageSrc}
+        className="absolute inset-0 w-full h-full object-cover opacity-80"
+        shouldLoad={true}
+        isPlaying={isActive}
+        priority={true}
+        onReady={onCoverReady}
+      />
       
       {/* Overlays */}
       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
@@ -632,11 +798,13 @@ const SlideCover = ({ hero, sortedEvents }: { hero: any, sortedEvents: any[] }) 
 const SlideMoodboard = ({
   moodboard,
   isActive,
+  shouldLoad = true,
   background,
   onLightboxOpenChange,
 }: {
   moodboard: any[],
   isActive: boolean,
+  shouldLoad?: boolean,
   background?: string,
   onLightboxOpenChange?: (open: boolean) => void,
 }) => {
@@ -706,7 +874,12 @@ const SlideMoodboard = ({
 
   return (
     <div className="w-full h-full relative bg-neutral-950 animate-in fade-in duration-700 select-none">
-      {background && <img src={background} alt="" className="absolute inset-0 w-full h-full object-cover opacity-[0.12] grayscale pointer-events-none z-0" />}
+      <BackgroundMedia
+        src={background}
+        className="absolute inset-0 w-full h-full object-cover opacity-[0.12] grayscale pointer-events-none z-0"
+        shouldLoad={shouldLoad}
+        isPlaying={false}
+      />
       <div className="absolute inset-0 bg-gradient-to-b from-neutral-950/60 via-transparent to-neutral-950/80 pointer-events-none z-0" />
       <div className="relative z-10 w-full h-full overflow-y-auto no-scrollbar pt-12 pb-24" style={{ scrollbarWidth: 'none' }}>
       <div className="p-5">
@@ -724,16 +897,13 @@ const SlideMoodboard = ({
                 const originalIdx = i * 2
                 const url = typeof item === 'string' ? item : item.url
                 return (
-                  <div 
-                    key={originalIdx} 
-                    className={`cursor-pointer active:scale-95 transition-transform ${
-                      isActive ? 'animate-waterfall opacity-0' : 'opacity-0'
-                    }`}
-                    style={{ animationDelay: isActive ? `${originalIdx * 0.08}s` : '0s' }}
+                  <MoodboardTile
+                    key={url || originalIdx}
+                    url={url}
+                    index={originalIdx}
+                    shouldLoad={shouldLoad}
                     onClick={(e) => { e.preventDefault(); e.stopPropagation(); openLightbox(originalIdx) }}
-                  >
-                    <img src={url} alt="" className="w-full rounded-xl object-cover border border-white/5 shadow-2xl" />
-                  </div>
+                  />
                 )
               })}
             </div>
@@ -742,16 +912,13 @@ const SlideMoodboard = ({
                 const originalIdx = i * 2 + 1
                 const url = typeof item === 'string' ? item : item.url
                 return (
-                  <div 
-                    key={originalIdx} 
-                    className={`cursor-pointer active:scale-95 transition-transform ${
-                      isActive ? 'animate-waterfall opacity-0' : 'opacity-0'
-                    }`}
-                    style={{ animationDelay: isActive ? `${originalIdx * 0.08}s` : '0s' }}
+                  <MoodboardTile
+                    key={url || originalIdx}
+                    url={url}
+                    index={originalIdx}
+                    shouldLoad={shouldLoad}
                     onClick={(e) => { e.preventDefault(); e.stopPropagation(); openLightbox(originalIdx) }}
-                  >
-                    <img src={url} alt="" className="w-full rounded-xl object-cover border border-white/5 shadow-2xl" />
-                  </div>
+                  />
                 )
               })}
             </div>
@@ -836,9 +1003,8 @@ const SlideMoodboard = ({
   )
 }
 
-const SlideEvent = ({ event, index, dayNumber, pricingItems, isPreview }: any) => {
+const SlideEvent = ({ event, index, dayNumber, pricingItems, isPreview, isActive = false, shouldLoad = true }: any) => {
   const imageSrc = event.coverImageUrl || (event.photos ? event.photos[0] : null)
-  const isVideo = imageSrc && (imageSrc.includes('.mp4') || imageSrc.includes('.webm') || imageSrc.includes('/api/videos/file/'))
   const crew = sortTeamRoles(
     (pricingItems || []).filter((i: any) => i.eventId === event.id && i.itemType === 'TEAM_ROLE' && Number(i.quantity) > 0),
     (i: any) => i.label
@@ -864,11 +1030,12 @@ const SlideEvent = ({ event, index, dayNumber, pricingItems, isPreview }: any) =
     <div className="w-full h-full relative bg-black overflow-hidden z-30 animate-in fade-in duration-700">
       {/* 1. Full-bleed event cover */}
       {imageSrc ? (
-        isVideo ? (
-          <video src={imageSrc} autoPlay muted loop playsInline className="absolute inset-0 w-full h-full object-cover opacity-90 scale-105" />
-        ) : (
-          <img src={imageSrc} alt="" className="absolute inset-0 w-full h-full object-cover opacity-90 scale-105" />
-        )
+        <BackgroundMedia
+          src={imageSrc}
+          className="absolute inset-0 w-full h-full object-cover opacity-90 scale-105"
+          shouldLoad={shouldLoad}
+          isPlaying={isActive}
+        />
       ) : (
         <div className="absolute inset-0 bg-neutral-900" />
       )}
@@ -971,8 +1138,7 @@ const SlideEvent = ({ event, index, dayNumber, pricingItems, isPreview }: any) =
   )
 }
 
-const SlideDeliverables = ({ deliverables, background, token, offeredAddonIds = [] }: { deliverables: any[], background?: string, token?: string, offeredAddonIds?: number[] }) => {
-  const isVid = background && (background.includes('.mp4') || background.includes('.webm') || background.includes('/api/videos/file'))
+const SlideDeliverables = ({ deliverables, background, token, offeredAddonIds = [], isActive = false, shouldLoad = true }: { deliverables: any[], background?: string, token?: string, offeredAddonIds?: number[], isActive?: boolean, shouldLoad?: boolean }) => {
   const [addons, setAddons] = useState<any[]>([])
   const [selectedAddonIds, setSelectedAddonIds] = useState<number[]>([])
   const [isRequesting, setIsRequesting] = useState(false)
@@ -1080,10 +1246,12 @@ const SlideDeliverables = ({ deliverables, background, token, offeredAddonIds = 
 
   return (
     <div className="w-full h-full relative bg-neutral-950 overflow-hidden z-30 animate-in fade-in duration-500 touch-pan-y pointer-events-auto">
-      {background ? isVid
-        ? <video src={background} autoPlay muted loop playsInline className="absolute inset-0 w-full h-full object-cover opacity-25" />
-        : <img src={background} alt="" className="absolute inset-0 w-full h-full object-cover opacity-25" />
-        : null}
+      <BackgroundMedia
+        src={background}
+        className="absolute inset-0 w-full h-full object-cover opacity-25"
+        shouldLoad={shouldLoad}
+        isPlaying={isActive}
+      />
       <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/40 to-black/80" />
 
       <div className="relative z-10 p-8 pt-16 overflow-y-auto h-full no-scrollbar" style={{ scrollbarWidth: 'none' }}>
@@ -1241,6 +1409,7 @@ const SlideInvestment = ({
   accepting = false,
   onAccept,
   onOverlayOpenChange,
+  shouldLoad = true,
 }: any) => {
   const track = (type: string, data: any) => { if (typeof trackEvent === 'function') trackEvent(type, data) }
   const { tiers, isTiered } = getTierList(draftData)
@@ -1307,7 +1476,12 @@ const SlideInvestment = ({
 
   return (
     <div className="w-full h-full relative bg-neutral-950 flex flex-col overflow-hidden z-30">
-      {background && <img src={background} alt="" className="absolute inset-0 w-full h-full object-cover opacity-[0.07] grayscale pointer-events-none" />}
+      <BackgroundMedia
+        src={background}
+        className="absolute inset-0 w-full h-full object-cover opacity-[0.07] grayscale pointer-events-none"
+        shouldLoad={shouldLoad}
+        isPlaying={false}
+      />
       <div className="absolute inset-0 bg-gradient-to-b from-neutral-950/60 via-transparent to-neutral-950/80 pointer-events-none" />
       <div className="flex-1 overflow-y-auto no-scrollbar touch-pan-y pointer-events-auto relative z-10 p-8 pt-16 flex flex-col min-h-full" style={{ scrollbarWidth: 'none' }}>
         <h2 className="text-[28px] font-black text-white tracking-[0.05em] leading-tight mb-1 drop-shadow-lg shrink-0">Investment</h2>
@@ -1608,7 +1782,15 @@ const SlideInvestment = ({
         const advanceAmt = Math.round(finalPrice * advancePct / 100)
         const gstAmt = Math.round(advanceAmt * 0.18)
         const events = Array.isArray(draftData?.events) ? [...draftData.events].sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime()) : []
-        const fmtD = (d: string) => d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'
+        const fmtD = (d: string) => {
+          if (!d) return '—'
+          if (String(d).startsWith('2099-01-01') || String(d).includes('2099-01-01')) return 'TBD'
+          const parsed = new Date(d)
+          if (Number.isNaN(parsed.getTime())) return d
+          const istYmd = parsed.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+          if (istYmd === '2099-01-01') return 'TBD'
+          return parsed.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })
+        }
 
         return (
           <ModalShell
@@ -1940,19 +2122,17 @@ const SlideTestimonials = ({ testimonials, trackEvent }: { testimonials: any[]; 
   )
 }
 
-const SlideConnect = ({ contactData, background, trackEvent }: { contactData?: any, background?: string, trackEvent?: (type: string, data: any) => void }) => {
+const SlideConnect = ({ contactData, background, isActive = false, shouldLoad = true, trackEvent }: { contactData?: any, background?: string, isActive?: boolean, shouldLoad?: boolean, trackEvent?: (type: string, data: any) => void }) => {
   const track = (type: string, data: any) => { if (typeof trackEvent === 'function') trackEvent(type, data) }
-  const isVideo = background && (background.includes('.mp4') || background.includes('.webm') || background.includes('/api/videos/file'))
   
   return (
     <div className="w-full h-full relative bg-neutral-950 flex flex-col overflow-hidden z-30 animate-in fade-in duration-500">
-      {background && (
-        isVideo ? (
-          <video src={background} autoPlay loop muted playsInline className="absolute inset-0 w-full h-full object-cover opacity-80" />
-        ) : (
-          <img src={background} alt="" className="absolute inset-0 w-full h-full object-cover opacity-80" />
-        )
-      )}
+      <BackgroundMedia
+        src={background}
+        className="absolute inset-0 w-full h-full object-cover opacity-80"
+        shouldLoad={shouldLoad}
+        isPlaying={isActive}
+      />
       
       {/* Overlays from first slide */}
       <div className="absolute inset-0 bg-black/40 pointer-events-none" />

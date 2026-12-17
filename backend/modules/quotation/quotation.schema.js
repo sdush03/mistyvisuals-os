@@ -62,7 +62,6 @@ const updateQuoteVersion = {
   body: {
     type: 'object',
     properties: {
-      status: { type: 'string' },
       salesOverridePrice: { type: 'number' },
       overrideReason: { type: 'string' },
       targetPrice: { type: 'number' },
@@ -170,8 +169,8 @@ const updateQuoteExpiry = {
   body: {
     type: 'object',
     properties: {
-      validUntil: { type: 'string' },
-      expiresAt: { type: 'string' },
+      validUntil: { type: ['string', 'null'] },
+      expiresAt: { type: ['string', 'null'] },
     },
   },
 }

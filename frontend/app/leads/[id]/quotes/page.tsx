@@ -28,7 +28,7 @@ type LeadSummary = {
   name?: string | null
   bride_name?: string | null
   groom_name?: string | null
-  events?: { id: number; event_type: string; event_date?: string; slot?: string | null; venue?: string | null; city_name?: string | null }[]
+  events?: { id: number; event_type: string; event_date?: string; slot?: string | null; venue?: string | null; city_name?: string | null; pax?: string | number | null; start_time?: string | null; end_time?: string | null; notes?: string | null }[]
 }
 
 export default function LeadQuotesPage() {
@@ -207,16 +207,24 @@ export default function LeadQuotesPage() {
 
       setLead((prev) => (prev ? { ...prev, bride_name: bride, groom_name: groom } : prev))
       
-      // Auto-create initial version with selected events
+      // Auto-create initial version with selected events (preserving lead_event_id, timings, pax, venue, notes)
       let selectedEvs: any[] = []
       if (lead?.events) {
          selectedEvs = sortedLeadEvents
            .filter((e) => selectedEvents.includes(e.id))
            .map((e) => ({
+             lead_event_id: e.id,
              name: e.event_type,
+             originalType: e.event_type,
              date: e.event_date || '',
              location: e.venue || (e.city_name ? `TBD, ${e.city_name}` : ''),
+             venue: e.venue || '',
+             pax: e.pax || '',
+             start_time: e.start_time || '',
+             end_time: e.end_time || '',
+             time: e.start_time && e.end_time ? `${e.start_time} - ${e.end_time}` : (e.start_time || ''),
              slot: e.slot || null,
+             notes: e.notes || '',
            }))
       }
 
@@ -346,6 +354,9 @@ export default function LeadQuotesPage() {
     e.stopPropagation()
     setDeleteConfirm({ type: 'version', id, groupId, title: `Version ${versionNumber}` })
   }
+
+  const acceptedGroupId =
+    groups.find((g) => (versionsByGroup[g.id] || []).some((v) => String(v.status || '').toUpperCase() === 'ACCEPTED'))?.id ?? null
 
   return (
     <div className="min-h-screen bg-neutral-50 font-sans text-neutral-900 pb-20">
@@ -485,12 +496,15 @@ export default function LeadQuotesPage() {
               ) : (
                 <button
                   type="button"
+                  disabled={acceptedGroupId !== null}
+                  title={acceptedGroupId !== null ? 'A quote is already accepted for this lead' : undefined}
                   onClick={() => {
+                    if (acceptedGroupId !== null) return
                     setQuoteBrideName(lead?.bride_name || '')
                     setQuoteGroomName(lead?.groom_name || '')
                     setShowNewQuoteForm(true)
                   }}
-                  className="mt-1 rounded-xl bg-neutral-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-neutral-800 transition-all flex items-center gap-2"
+                  className="mt-1 rounded-xl bg-neutral-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center gap-2"
                 >
                   <svg
                     className="w-4 h-4"
@@ -576,10 +590,11 @@ export default function LeadQuotesPage() {
             {groups.map((group) => {
               const versions = versionsByGroup[group.id] || []
               const isOpen = openGroups[group.id]
+              const lockedByAccepted = acceptedGroupId !== null && acceptedGroupId !== group.id
               return (
                 <div
                   key={group.id}
-                  className="bg-white rounded-2xl border border-neutral-200 shadow-sm overflow-hidden group hover:border-neutral-300 transition-colors"
+                  className={`bg-white rounded-2xl border border-neutral-200 shadow-sm overflow-hidden group transition-colors ${lockedByAccepted ? 'opacity-65' : 'hover:border-neutral-300'}`}
                 >
                   <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-neutral-100 bg-neutral-50/50">
                     <div className="flex items-start gap-4">
@@ -704,14 +719,20 @@ export default function LeadQuotesPage() {
                   {isOpen && (
                     <div className="p-6 bg-white space-y-5">
                       <div className="flex items-center justify-between pb-2 border-b border-neutral-100">
-                        <h4 className="text-sm font-bold text-neutral-800 uppercase tracking-wider">
+                        <h4 className="text-sm font-bold text-neutral-800 uppercase tracking-wider flex items-center gap-2">
                           Quote Versions
+                          {lockedByAccepted && (
+                            <span className="text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded bg-neutral-100 text-neutral-500">
+                              Locked (Another quote accepted)
+                            </span>
+                          )}
                         </h4>
                         <button
                           type="button"
                           onClick={() => handleCreateVersion(group.id)}
-                          disabled={creatingVersion === group.id}
-                          className="text-xs font-bold bg-neutral-900 text-white px-4 py-2 rounded-xl hover:bg-neutral-800 focus:ring-4 focus:ring-neutral-900/10 transition-all flex items-center gap-2 disabled:opacity-50"
+                          disabled={creatingVersion === group.id || lockedByAccepted}
+                          title={lockedByAccepted ? 'Another quote group is already accepted for this lead' : undefined}
+                          className="text-xs font-bold bg-neutral-900 text-white px-4 py-2 rounded-xl hover:bg-neutral-800 focus:ring-4 focus:ring-neutral-900/10 transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <svg
                             className="w-3.5 h-3.5"
@@ -798,15 +819,17 @@ export default function LeadQuotesPage() {
                                   {formatDate(version.createdAt)}
                                 </span>
                                 <span
-                                  className={`text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-md ${
-                                    version.status === 'Draft'
-                                      ? 'bg-amber-100/80 text-amber-700'
-                                      : version.status === 'Sent'
-                                      ? 'bg-blue-100/80 text-blue-700'
-                                      : version.status === 'Accepted'
-                                      ? 'bg-emerald-100/80 text-emerald-700'
-                                      : 'bg-neutral-100 text-neutral-700'
-                                  }`}
+                                  className={`text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-md ${(() => {
+                                    const st = String(version.status || '').toUpperCase()
+                                    if (st === 'DRAFT') return 'bg-amber-100/80 text-amber-700'
+                                    if (st === 'PENDING_APPROVAL') return 'bg-amber-100 text-amber-800'
+                                    if (st === 'APPROVED') return 'bg-teal-100/80 text-teal-700'
+                                    if (st === 'SENT') return 'bg-blue-100/80 text-blue-700'
+                                    if (st === 'ADVANCE_AWAITING') return 'bg-indigo-100/80 text-indigo-700'
+                                    if (st === 'ACCEPTED') return 'bg-emerald-100/80 text-emerald-700'
+                                    if (st === 'REJECTED' || st === 'ADMIN_REJECTED' || st === 'EXPIRED') return 'bg-rose-100/80 text-rose-700'
+                                    return 'bg-neutral-100 text-neutral-600'
+                                  })()}`}
                                 >
                                   {version.status}
                                 </span>

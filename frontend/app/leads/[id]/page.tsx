@@ -94,6 +94,56 @@ const LOST_REASONS = [
   { label: 'Other', icon: '✏️' },
 ]
 
+const INDIA_STATES_UT = [
+  'Andaman and Nicobar Islands',
+  'Andhra Pradesh',
+  'Arunachal Pradesh',
+  'Assam',
+  'Bihar',
+  'Chandigarh',
+  'Chhattisgarh',
+  'Dadra and Nagar Haveli and Daman and Diu',
+  'Delhi',
+  'Goa',
+  'Gujarat',
+  'Haryana',
+  'Himachal Pradesh',
+  'Jammu and Kashmir',
+  'Jharkhand',
+  'Karnataka',
+  'Kerala',
+  'Ladakh',
+  'Lakshadweep',
+  'Madhya Pradesh',
+  'Maharashtra',
+  'Manipur',
+  'Meghalaya',
+  'Mizoram',
+  'Nagaland',
+  'Odisha',
+  'Puducherry',
+  'Punjab',
+  'Rajasthan',
+  'Sikkim',
+  'Tamil Nadu',
+  'Telangana',
+  'Tripura',
+  'Uttar Pradesh',
+  'Uttarakhand',
+  'West Bengal',
+]
+
+const normalizeCityLabel = (value?: string | null) =>
+  String(value || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ')
+
+const getCityMatchKey = (c: any) =>
+  `${normalizeCityLabel(c?.name).toLowerCase()}|${normalizeCityLabel(c?.state).toLowerCase()}|${normalizeCityLabel(c?.country || 'India').toLowerCase()}`
+
 const toTimeOnly = (value?: string | null) => {
   if (!value) return ''
   const raw = String(value).trim()
@@ -640,10 +690,19 @@ const Field = ({label,value}:{label:string;value?:any}) => {
   )
 }
 
-const SectionHead = ({label,onEdit,editing,onCancel}:{label:string;onEdit?:()=>void;editing?:boolean;onCancel?:()=>void}) => (
+const SectionHead = ({label,onEdit,editing,onCancel,disabled}:{label:string;onEdit?:()=>void;editing?:boolean;onCancel?:()=>void;disabled?:boolean}) => (
   <div className="px-5 py-3 border-b border-neutral-100 flex items-center justify-between">
     <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-400">{label}</span>
-    {onEdit && !editing && <button onClick={onEdit} className="text-[10px] font-semibold text-neutral-400 hover:text-neutral-800 transition">Edit</button>}
+    {onEdit && !editing && (
+      <button
+        onClick={onEdit}
+        disabled={disabled}
+        title={disabled ? 'Converted leads cannot be edited' : undefined}
+        className={`text-[10px] font-semibold transition ${disabled ? 'text-neutral-300 cursor-not-allowed' : 'text-neutral-400 hover:text-neutral-800'}`}
+      >
+        Edit
+      </button>
+    )}
     {editing && <button onClick={onCancel} className="text-[10px] font-semibold text-neutral-400 hover:text-neutral-800 transition">Cancel</button>}
   </div>
 )
@@ -890,8 +949,11 @@ export default function LeadV2Page() {
   const [contactForm, setContactForm] = useState<any>({})
   const [detailsForm, setDetailsForm] = useState<any>({})
   const [citiesForm, setCitiesForm] = useState<any[]>([])
-  const [newCityName, setNewCityName] = useState('')
+  const [cityQuery, setCityQuery] = useState('')
+  const [showCitySuggestions, setShowCitySuggestions] = useState(false)
+  const [pendingCity, setPendingCity] = useState<{ name: string; state: string; country: string } | null>(null)
   const [editingEvent, setEditingEvent] = useState<EditingEvent>(null)
+  const [lastEventCalendar, setLastEventCalendar] = useState<{ y: number; m: number } | null>(null)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<{ msg: string; ok: boolean } | null>(null)
   const [allCities, setAllCities] = useState<any[]>([])
@@ -1102,6 +1164,10 @@ export default function LeadV2Page() {
       setCitiesForm(Array.isArray(finalEnrichment.cities) ? finalEnrichment.cities.map((c:any) => ({...c})) : [])
     }
     setLoading(false)
+    return {
+      cities: Array.isArray(finalEnrichment?.cities) ? finalEnrichment.cities : [],
+      events: Array.isArray(finalEnrichment?.events) ? finalEnrichment.events : [],
+    }
   }, [id])
 
   const fetchDateLoadDetails = useCallback(async (dateVal: string, typeVal: string) => {
@@ -1118,6 +1184,10 @@ export default function LeadV2Page() {
     } finally {
       setLoadDetailsLoading(false)
     }
+  }, [id])
+
+  useEffect(() => {
+    setLastEventCalendar(null)
   }, [id])
 
   useEffect(() => {
@@ -1287,17 +1357,25 @@ export default function LeadV2Page() {
         setEnrichment((prev: any) => (prev ? { ...prev, bride_name: bride, groom_name: groom } : prev))
       }
 
-      // Auto-create initial version with selected events
+      // Auto-create initial version with selected events (preserving lead_event_id, timings, pax, venue, notes)
       let selectedEvs: any[] = []
       if (enrichment?.events) {
         const sortedLeadEvents = [...(enrichment.events || [])].sort((a: any, b: any) => (a.event_date || '').localeCompare(b.event_date || ''))
         selectedEvs = sortedLeadEvents
           .filter((e) => selectedEvents.includes(e.id))
           .map((e) => ({
+            lead_event_id: e.id,
             name: e.event_type,
+            originalType: e.event_type,
             date: e.event_date || '',
             location: e.venue || (e.city_name ? `TBD, ${e.city_name}` : ''),
+            venue: e.venue || '',
+            pax: e.pax || '',
+            start_time: e.start_time || '',
+            end_time: e.end_time || '',
+            time: e.start_time && e.end_time ? `${e.start_time} - ${e.end_time}` : (e.start_time || ''),
             slot: e.slot || null,
+            notes: e.notes || '',
           }))
       }
 
@@ -1401,12 +1479,14 @@ export default function LeadV2Page() {
   }
 
   const changeHeat = async (heat: string) => {
+    if (lead?.status === 'Converted') return
     setHeatLoading(true)
     await api(`/api/leads/${id}/heat`, { method: 'PATCH', body: JSON.stringify({ heat }) })
     const l = await api(`/api/leads/${id}`).then(r => r.json()).catch(() => lead)
     setLead(l); setHeatLoading(false)
   }
   const saveContact = async () => {
+    if (lead?.status === 'Converted') return
     setContactErrors({})
     const nextErrors: Record<string, string> = {}
 
@@ -1549,6 +1629,7 @@ export default function LeadV2Page() {
 
 
   const saveDetails = async () => {
+    if (lead?.status === 'Converted') return
     setDetailsErrors({})
     const nextErrors: Record<string, string> = {}
     if (!detailsForm.event_type?.trim()) {
@@ -1601,42 +1682,148 @@ export default function LeadV2Page() {
     setSaving(false)
   }
 
-  const saveCities = async () => {
-    setDetailsErrors({})
-    if (!citiesForm.length || !citiesForm.some((c: any) => c.is_primary)) {
-      setDetailsErrors({ cities: 'Set one primary city' })
-      setDetailsShake(true)
-      setTimeout(() => setDetailsShake(false), 300)
-      showNotice('Set one primary city', false)
-      return
+  const resetCitiesForm = () => {
+    setCitiesForm(Array.isArray(enrichment?.cities) ? enrichment.cities.map((c: any) => ({ ...c })) : [])
+    setCityQuery('')
+    setShowCitySuggestions(false)
+    setPendingCity(null)
+    setDetailsErrors((prev: any) => {
+      if (!prev?.cities) return prev
+      const next = { ...prev }
+      delete next.cities
+      return next
+    })
+  }
+
+  const refreshCitiesState = async () => {
+    const [eData, cData] = await Promise.all([
+      api(`/api/leads/${id}/enrichment`).then(r => r.json()).catch(() => null),
+      api('/api/cities').then(r => r.json()).catch(() => []),
+    ])
+    if (eData && !eData.error) {
+      setEnrichment(eData)
+      setCitiesForm(Array.isArray(eData.cities) ? eData.cities.map((c: any) => ({ ...c })) : [])
+      setLead((prev: any) => (prev ? { ...prev, is_destination: eData.is_destination, country: eData.country } : prev))
+    }
+    if (Array.isArray(cData)) setAllCities(cData)
+    return {
+      cities: Array.isArray(eData?.cities) ? eData.cities : [],
+      events: Array.isArray(eData?.events) ? eData.events : [],
+    }
+  }
+
+  const persistCities = async (nextCities: any[], successMsg = 'Cities saved') => {
+    if (lead?.status === 'Converted') return false
+    setDetailsErrors((prev: any) => {
+      if (!prev?.cities) return prev
+      const next = { ...prev }
+      delete next.cities
+      return next
+    })
+    if (!nextCities.length) {
+      setDetailsErrors({ cities: 'Add at least one city' })
+      return false
+    }
+    let normalized = nextCities.map((c: any) => ({
+      name: normalizeCityLabel(c?.name),
+      state: normalizeCityLabel(c?.state),
+      country: normalizeCityLabel(c?.country || 'India') || 'India',
+      is_primary: !!c?.is_primary,
+    }))
+    if (normalized.some(c => !c.name || !c.state)) {
+      setDetailsErrors({ cities: 'Every city must have a name and state' })
+      showNotice('City and state are required', false)
+      return false
+    }
+    if (normalized.filter(c => c.is_primary).length !== 1) {
+      let seen = false
+      normalized = normalized.map((c, idx) => {
+        if (c.is_primary && !seen) {
+          seen = true
+          return c
+        }
+        return { ...c, is_primary: !seen && idx === 0 }
+      })
     }
     setSaving(true)
-    const res = await api(`/api/leads/${id}/cities`, { method: 'PUT', body: JSON.stringify({ cities: citiesForm }) })
+    const res = await api(`/api/leads/${id}/cities`, {
+      method: 'PUT',
+      body: JSON.stringify({ cities: normalized }),
+    })
     if (res.ok) {
-      await reload()
-      setEditSection(null)
-      showNotice('Cities saved')
+      const refreshed = await refreshCitiesState()
+      const validIds = new Set(refreshed.cities.map((c: any) => Number(c.id)))
+      const nextPrimary = refreshed.cities.find((c: any) => c.is_primary) || refreshed.cities[0]
+      setEditingEvent(prev => {
+        if (!prev) return prev
+        const curCityId = prev.data.city_id ? Number(prev.data.city_id) : null
+        if (!curCityId || !validIds.has(curCityId)) {
+          return { ...prev, data: { ...prev.data, city_id: nextPrimary?.id || '' } }
+        }
+        return prev
+      })
+      const hasOrphanedEventCity = refreshed.events.some(
+        (ev: any) => ev.city_id != null && !validIds.has(Number(ev.city_id))
+      )
+      if (hasOrphanedEventCity) {
+        showNotice('Cities saved — please update highlighted events whose city was removed.', false)
+      } else {
+        showNotice(successMsg)
+      }
+      setSaving(false)
+      return true
     } else {
       const d = await res.json().catch(() => ({}))
       showNotice(d.error || 'Failed to save cities', false)
+      setSaving(false)
+      return false
     }
-    setSaving(false)
   }
 
-  const addCity = () => {
-    const n = newCityName.trim(); if (!n) return
-    const found = allCities.find((c: any) => c.name.toLowerCase() === n.toLowerCase())
-    const newEntry = found ? { ...found, is_primary: !citiesForm.length } : { name: n, state: '', country: 'India', is_primary: !citiesForm.length }
-    setCitiesForm(f => [...f, newEntry]); setNewCityName('')
+  const addCityEntry = async (city: any) => {
+    const name = normalizeCityLabel(city?.name)
+    const state = normalizeCityLabel(city?.state)
+    const country = normalizeCityLabel(city?.country || 'India') || 'India'
+    if (!name || !state) {
+      setDetailsErrors({ cities: 'City and state are required' })
+      return
+    }
+    const candidate = { ...city, name, state, country }
+    const key = getCityMatchKey(candidate)
+    const duplicate = citiesForm.some(
+      (c: any) =>
+        (city?.id && c?.id && Number(c.id) === Number(city.id)) ||
+        getCityMatchKey(c) === key
+    )
+    if (duplicate) {
+      setCityQuery('')
+      setShowCitySuggestions(false)
+      setPendingCity(null)
+      return
+    }
+    const nextCities = [...citiesForm, { ...candidate, is_primary: citiesForm.length === 0 }]
+    setCitiesForm(nextCities)
+    setCityQuery('')
+    setShowCitySuggestions(false)
+    setPendingCity(null)
+    await persistCities(nextCities, `${name} added`)
   }
-  const setPrimaryCity = (idx: number) => setCitiesForm(f => f.map((c, i) => ({ ...c, is_primary: i === idx })))
-  const removeCity = (idx: number) => {
-    const next = citiesForm.filter((_, i) => i !== idx)
-    if (next.length && !next.some((c: any) => c.is_primary)) next[0].is_primary = true
-    setCitiesForm(next)
+
+  const setPrimaryCity = async (idx: number) => {
+    const nextCities = citiesForm.map((c, i) => ({ ...c, is_primary: i === idx }))
+    setCitiesForm(nextCities)
+    await persistCities(nextCities, 'Primary city updated')
+  }
+
+  const removeCity = async (idx: number) => {
+    if (citiesForm[idx]?.is_primary) return
+    const nextCities = citiesForm.filter((_, i) => i !== idx)
+    setCitiesForm(nextCities)
+    await persistCities(nextCities, 'City removed')
   }
 
   const saveEvent = async () => {
+    if (lead?.status === 'Converted') return
     if (!editingEvent) return
     setEventErrors({})
     const { id: evId, data } = editingEvent
@@ -1653,9 +1840,6 @@ export default function LeadV2Page() {
     if (!data.pax) {
       nextErrors.pax = 'Guests count is required'
     }
-    if (!data.city_id) {
-      nextErrors.city_id = 'City is required'
-    }
 
     if (Object.keys(nextErrors).length) {
       setEventErrors(nextErrors)
@@ -1669,7 +1853,12 @@ export default function LeadV2Page() {
     }
 
     setSaving(true)
-    const payload = { ...data }
+    const payload = {
+      ...data,
+      city_id: data.city_id && cities.some((c: any) => Number(c.id) === Number(data.city_id))
+        ? Number(data.city_id)
+        : null,
+    }
     if (payload.date_status === 'tba') {
       payload.event_date = '2099-01-01'
     } else {
@@ -1709,11 +1898,25 @@ export default function LeadV2Page() {
     setSaving(false)
   }
   const deleteEvent = async (evId: string) => {
+    if (lead?.status === 'Converted') return
     setSaving(true)
     const res = await api(`/api/leads/${id}/events/${evId}`, { method: 'DELETE' })
     if (res.ok) { await reload(); showNotice('Event deleted') }
     else showNotice('Failed to delete event', false)
     setSaving(false)
+  }
+
+  const parseCalendarYM = (raw?: string | null): { y: number; m: number } | null => {
+    const ymd = toISTDateInput(raw ?? undefined)
+    if (!ymd || ymd.startsWith('2099-01-01')) return null
+    const [y, m] = ymd.split('-').map(Number)
+    return y && m ? { y, m } : null
+  }
+
+  const handleEventDateChange = (v: string) => {
+    const ym = parseCalendarYM(v)
+    if (ym) setLastEventCalendar(ym)
+    setEditingEvent(ev2 => (ev2 ? { ...ev2, data: { ...ev2.data, event_date: v } } : ev2))
   }
 
   if (loading) return <div className="min-h-screen flex items-center justify-center bg-neutral-50"><div className="w-6 h-6 border-2 border-neutral-300 border-t-neutral-800 rounded-full animate-spin"/></div>
@@ -1740,6 +1943,107 @@ export default function LeadV2Page() {
   if (!lead) return <div className="min-h-screen flex items-center justify-center bg-neutral-50"><p className="text-sm text-neutral-500">Lead not found</p></div>
 
   const events = [...(enrichment?.events||[])].sort((a:any,b:any) => (a.event_date||'').localeCompare(b.event_date||''))
+  const preferredEventCalendar = lastEventCalendar ?? (() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i]?.date_status === 'tba') continue
+      const ym = parseCalendarYM(events[i]?.event_date)
+      if (ym) return ym
+    }
+    return null
+  })()
+
+  const getVenueLocationHint = (cityId?: any) => {
+    if (!cityId) return primaryCity ? `${primaryCity.name}, ${primaryCity.state}` : ''
+    const cityMatch = cities.find((c: any) => Number(c.id) === Number(cityId))
+    return cityMatch ? `${cityMatch.name}, ${cityMatch.state}` : ''
+  }
+
+  const renderEventCityField = () => {
+    if (!editingEvent) return null
+    const rawCityId = editingEvent.data.city_id
+    const hasCitySelected = !!rawCityId
+    const isOrphanedCity = hasCitySelected && !cities.some((c: any) => Number(c.id) === Number(rawCityId))
+
+    if (cities.length === 0) {
+      return (
+        <div>
+          <label className="text-[10px] uppercase tracking-widest font-semibold text-neutral-400 block mb-1">
+            City <span className="normal-case font-normal">(Optional)</span>
+          </label>
+          <div className="relative">
+            <input
+              value={cityQuery}
+              onFocus={() => setShowCitySuggestions(true)}
+              onBlur={() => setTimeout(() => setShowCitySuggestions(false), 180)}
+              onChange={e => {
+                setCityQuery(e.target.value)
+                setShowCitySuggestions(true)
+              }}
+              placeholder="Optional — pick a lead city…"
+              autoComplete="off"
+              className="w-full text-sm px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600 transition"
+            />
+            {showCitySuggestions && cityQuery.trim().length > 0 && (
+              <div className="absolute z-30 mt-1 w-full max-h-44 overflow-auto rounded-xl border border-neutral-200 bg-white shadow-lg">
+                {allCities
+                  .filter((c: any) => {
+                    const q = cityQuery.trim().toLowerCase()
+                    return (
+                      (c.name || '').toLowerCase().includes(q) ||
+                      (c.state || '').toLowerCase().includes(q)
+                    )
+                  })
+                  .slice(0, 6)
+                  .map((c: any) => (
+                    <div
+                      key={c.id}
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => addCityEntry(c)}
+                      className="px-3 py-2 text-xs text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+                    >
+                      {c.name}, {c.state}{c.country && c.country !== 'India' ? `, ${c.country}` : ''}
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+          <div className="text-[10px] text-neutral-400 mt-1">
+            You can save this event without a city and add cities later.
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div>
+        <label className="text-[10px] uppercase tracking-widest font-semibold text-neutral-400 block mb-1">City</label>
+        <select
+          value={isOrphanedCity ? '' : (rawCityId || '')}
+          onChange={e2 =>
+            setEditingEvent(prev =>
+              prev ? { ...prev, data: { ...prev.data, city_id: e2.target.value ? Number(e2.target.value) : '' } } : prev
+            )
+          }
+          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none focus:border-neutral-600 transition ${eventErrors.city_id ? 'field-error' : isOrphanedCity ? 'border-amber-400' : 'border-neutral-200'} ${eventErrors.city_id && eventShake ? 'shake' : ''}`}
+        >
+          <option value="">No city</option>
+          {cities.map((c: any) => (
+            <option key={c.id} value={c.id}>
+              {c.name}{c.state ? `, ${c.state}` : ''}{c.is_primary ? ' (Primary)' : ''}
+            </option>
+          ))}
+        </select>
+        {isOrphanedCity && (
+          <div className="text-[10px] text-amber-700 mt-1 font-medium">
+            Previous city was removed from this lead — pick a current city or leave as No city.
+          </div>
+        )}
+        {eventErrors.city_id && (
+          <div className="text-xs text-red-600 mt-1 font-medium">{eventErrors.city_id}</div>
+        )}
+      </div>
+    )
+  }
   const sortedLeadEvents = events
   const formatEventList = (names: string[]) => {
     if (names.length === 0) return ''
@@ -1751,6 +2055,7 @@ export default function LeadV2Page() {
   const primaryCity = cities.find((c:any) => c.is_primary)||cities[0]
   const headerName = formatLeadName(lead)
   const latestQuote = quotes[0]||null
+  const isConverted = lead?.status === 'Converted'
   const heatColor = lead.heat==='Hot'?'bg-rose-500':lead.heat==='Warm'?'bg-amber-400':'bg-sky-400'
   const isOverdue = lead.next_followup_date && isFollowupDueOrOverdue(lead.next_followup_date)
   const timeline = [
@@ -1911,15 +2216,18 @@ export default function LeadV2Page() {
             </select>
 
             {/* Heat Dropdown */}
-            <select value={lead.heat||'Cold'} onChange={e=>changeHeat(e.target.value)} disabled={heatLoading}
-              className="text-xs font-semibold border border-neutral-200 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:border-neutral-400 transition cursor-pointer">
+            <select value={lead.heat||'Cold'} onChange={e=>changeHeat(e.target.value)} disabled={heatLoading || isConverted}
+              title={isConverted ? 'Converted leads cannot be edited' : undefined}
+              className={`text-xs font-semibold border border-neutral-200 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:border-neutral-400 transition ${isConverted ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
               {HEAT.map(h=><option key={h}>{h}</option>)}
             </select>
 
             {/* Next Followup */}
-            <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-neutral-200 bg-white text-neutral-600">
+            <div className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-neutral-200 bg-white text-neutral-600 ${isConverted ? 'opacity-60' : ''}`}>
               <span>🗓️ Next:</span>
-              <button onClick={() => { setFollowupPopupDefaultDone(false); setFollowupPopupOpen(true) }} className="text-neutral-800 font-semibold hover:underline">
+              <button onClick={() => { if (!isConverted) { setFollowupPopupDefaultDone(false); setFollowupPopupOpen(true) } }} disabled={isConverted}
+                title={isConverted ? 'Converted leads cannot be edited' : undefined}
+                className={`text-neutral-800 font-semibold ${isConverted ? 'cursor-not-allowed' : 'hover:underline'}`}>
                 {lead.next_followup_date ? formatDate(lead.next_followup_date) : 'Not set'}
               </button>
               {lead.next_followup_date && !isTerminalStatus(lead.status) && isOverdue && (
@@ -2224,7 +2532,7 @@ export default function LeadV2Page() {
               <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden shadow-sm h-fit">
                 <div className="px-5 py-3 border-b border-neutral-100 flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-400">Contact</span>
-                  <button onClick={()=>setTab('profile')} className="text-[10px] font-semibold text-neutral-400 hover:text-neutral-800 transition">Edit</button>
+                  <button onClick={()=>setTab('profile')} disabled={isConverted} title={isConverted ? 'Converted leads cannot be edited' : undefined} className={`text-[10px] font-semibold transition ${isConverted ? 'text-neutral-300 cursor-not-allowed' : 'text-neutral-400 hover:text-neutral-800'}`}>Edit</button>
                 </div>
                 <div className="px-5 py-3">
                   <Field label="Name" value={lead.name}/>
@@ -2240,7 +2548,7 @@ export default function LeadV2Page() {
               <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden shadow-sm h-fit">
                 <div className="px-5 py-3 border-b border-neutral-100 flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-400">Events & Date Availability · {events.length}</span>
-                  <button onClick={()=>setTab('profile')} className="text-[10px] font-semibold text-neutral-400 hover:text-neutral-800 transition">Edit</button>
+                  <button onClick={()=>setTab('profile')} disabled={isConverted} title={isConverted ? 'Converted leads cannot be edited' : undefined} className={`text-[10px] font-semibold transition ${isConverted ? 'text-neutral-300 cursor-not-allowed' : 'text-neutral-400 hover:text-neutral-800'}`}>Edit</button>
                 </div>
                 {events.length===0?<p className="px-5 py-4 text-xs text-neutral-400">No events added.</p>:(
                   <div className="divide-y divide-neutral-100">
@@ -2446,7 +2754,7 @@ export default function LeadV2Page() {
 
             {/* ── Contact ── */}
             <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden animate-fade-in">
-              <SectionHead label="Contact" onEdit={()=>{ resetContactForm(); setEditSection('contact'); }} editing={editSection==='contact'} onCancel={()=>{ resetContactForm(); setEditSection(null); }}/>
+              <SectionHead label="Contact" disabled={isConverted} onEdit={()=>{ resetContactForm(); setEditSection('contact'); }} editing={editSection==='contact'} onCancel={()=>{ resetContactForm(); setEditSection(null); }}/>
               {editSection==='contact'?(
                 <div className="p-5 space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2767,7 +3075,7 @@ export default function LeadV2Page() {
 
             {/* ── Lead Details ── */}
             <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
-              <SectionHead label="Lead Details" onEdit={()=>setEditSection('details')} editing={editSection==='details'} onCancel={()=>setEditSection(null)}/>
+              <SectionHead label="Lead Details" disabled={isConverted} onEdit={()=>setEditSection('details')} editing={editSection==='details'} onCancel={()=>setEditSection(null)}/>
               {editSection==='details'?(
                 <div className="p-5 space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2816,42 +3124,155 @@ export default function LeadV2Page() {
             </div>
 
             {/* ── Cities ── */}
-            <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
-              <SectionHead label={`Cities · ${cities.length}`} onEdit={()=>setEditSection('cities')} editing={editSection==='cities'} onCancel={()=>setEditSection(null)}/>
+            <div className="bg-white border border-neutral-200 rounded-2xl overflow-visible">
+              <SectionHead label={`Cities · ${cities.length}`} disabled={isConverted} onEdit={()=>{ resetCitiesForm(); setEditSection('cities') }} editing={editSection==='cities'} onCancel={()=>{ resetCitiesForm(); setEditSection(null) }}/>
               {editSection==='cities'?(
                 <div className="p-5 space-y-3">
                   {citiesForm.map((c:any,i:number)=>(
-                    <div key={i} className="flex items-center gap-3 p-3 rounded-xl border border-neutral-200 bg-neutral-50">
+                    <div key={`${c.id || c.name}-${i}`} className="flex items-center gap-3 p-3 rounded-xl border border-neutral-200 bg-neutral-50">
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-semibold text-neutral-800">{c.name}</div>
-                        {c.state&&<div className="text-[10px] text-neutral-400">{c.state}</div>}
+                        {(c.state || (c.country && c.country !== 'India')) && (
+                          <div className="text-[10px] text-neutral-400">
+                            {[c.state, c.country && c.country !== 'India' ? c.country : ''].filter(Boolean).join(', ')}
+                          </div>
+                        )}
                       </div>
-                      <button onClick={()=>setPrimaryCity(i)}
+                      <button type="button" onClick={()=>setPrimaryCity(i)}
                         className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition ${c.is_primary?'bg-neutral-900 text-white border-neutral-900':'bg-white text-neutral-500 border-neutral-200 hover:border-neutral-500'}`}>
                         {c.is_primary?'Primary':'Set Primary'}
                       </button>
-                      <button onClick={()=>removeCity(i)} className="text-[10px] text-neutral-400 hover:text-red-600 transition font-semibold">Remove</button>
+                      {!c.is_primary && (
+                        <button type="button" onClick={()=>removeCity(i)} className="text-[10px] text-neutral-400 hover:text-red-600 transition font-semibold">Remove</button>
+                      )}
                     </div>
                   ))}
-                  <div className="flex gap-2 pt-1">
-                    <div className="relative flex-1">
-                      <input value={newCityName} onChange={e=>setNewCityName(e.target.value)}
-                        onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addCity()}}}
-                        placeholder="Add city…"
-                        className="w-full text-sm px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 outline-none focus:border-neutral-600 transition"
-                        list="city-suggestions"/>
-                      <datalist id="city-suggestions">
-                        {allCities.filter((c:any)=>c.name.toLowerCase().includes(newCityName.toLowerCase())).slice(0,8).map((c:any)=>(
-                          <option key={c.id} value={c.name}/>
-                        ))}
-                      </datalist>
-                    </div>
-                    <button onClick={addCity} className="px-4 py-2 text-xs font-bold bg-neutral-900 text-white rounded-xl hover:bg-neutral-700 transition">Add</button>
+                  <div className="relative pt-1">
+                    <input
+                      value={cityQuery}
+                      onFocus={() => setShowCitySuggestions(true)}
+                      onBlur={() => setTimeout(() => setShowCitySuggestions(false), 180)}
+                      onChange={e => {
+                        setCityQuery(e.target.value)
+                        setShowCitySuggestions(true)
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          const q = cityQuery.trim()
+                          if (!q) return
+                          const exact = allCities.find((c: any) => c.name.toLowerCase() === q.toLowerCase())
+                          if (exact) addCityEntry(exact)
+                          else {
+                            setPendingCity({ name: normalizeCityLabel(q), state: '', country: 'India' })
+                            setCityQuery('')
+                            setShowCitySuggestions(false)
+                          }
+                        }
+                      }}
+                      placeholder="Type city name…"
+                      autoComplete="off"
+                      className="w-full text-sm px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 outline-none focus:border-neutral-600 transition"
+                    />
+                    {showCitySuggestions && cityQuery.trim().length > 0 && (
+                      <div className="absolute z-30 mt-1 w-full max-h-48 overflow-auto rounded-xl border border-neutral-200 bg-white shadow-lg">
+                        {allCities
+                          .filter((c: any) => {
+                            const q = cityQuery.trim().toLowerCase()
+                            const already = citiesForm.some(
+                              (s: any) => (s.id && Number(s.id) === Number(c.id)) || getCityMatchKey(s) === getCityMatchKey(c)
+                            )
+                            if (already) return false
+                            return (
+                              (c.name || '').toLowerCase().includes(q) ||
+                              (c.state || '').toLowerCase().includes(q) ||
+                              (c.country || '').toLowerCase().includes(q)
+                            )
+                          })
+                          .slice(0, 8)
+                          .map((c: any) => (
+                            <div
+                              key={c.id}
+                              onMouseDown={e => e.preventDefault()}
+                              onClick={() => addCityEntry(c)}
+                              className="px-3 py-2 text-xs text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+                            >
+                              {c.name}, {c.state}{c.country && c.country !== 'India' ? `, ${c.country}` : ''}
+                            </div>
+                          ))}
+                        <div
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={() => {
+                            setPendingCity({
+                              name: normalizeCityLabel(cityQuery),
+                              state: '',
+                              country: 'India',
+                            })
+                            setCityQuery('')
+                            setShowCitySuggestions(false)
+                          }}
+                          className="px-3 py-2 text-xs font-semibold text-blue-600 hover:bg-neutral-100 cursor-pointer border-t border-neutral-100"
+                        >
+                          + Add “{cityQuery.trim()}” as custom city
+                        </div>
+                      </div>
+                    )}
                   </div>
+                  {pendingCity && (
+                    <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3 space-y-2.5 text-xs">
+                      <div className="font-semibold text-neutral-800">Add Custom City</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          value={pendingCity.name}
+                          onChange={e => setPendingCity(p => p ? { ...p, name: e.target.value } : p)}
+                          placeholder="City *"
+                          className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600"
+                        />
+                        {pendingCity.country === 'India' ? (
+                          <select
+                            value={pendingCity.state}
+                            onChange={e => setPendingCity(p => p ? { ...p, state: e.target.value } : p)}
+                            className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600"
+                          >
+                            <option value="">State *</option>
+                            {INDIA_STATES_UT.map(st => <option key={st} value={st}>{st}</option>)}
+                          </select>
+                        ) : (
+                          <input
+                            value={pendingCity.state}
+                            onChange={e => setPendingCity(p => p ? { ...p, state: e.target.value } : p)}
+                            placeholder="State / Region *"
+                            className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600"
+                          />
+                        )}
+                        <input
+                          value={pendingCity.country}
+                          onChange={e => setPendingCity(p => p ? { ...p, country: e.target.value, state: '' } : p)}
+                          placeholder="Country"
+                          className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600"
+                        />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setPendingCity(null)} className="px-3 py-1.5 text-xs font-semibold text-neutral-500 hover:text-neutral-800">Cancel</button>
+                        <button type="button" onClick={() => addCityEntry(pendingCity)} className="px-3 py-1.5 text-xs font-bold bg-neutral-900 text-white rounded-lg hover:bg-neutral-700">Add City</button>
+                      </div>
+                    </div>
+                  )}
                   {detailsErrors.cities && (
                     <div className={`text-xs text-red-600 font-medium ${detailsShake ? 'shake' : ''}`}>{detailsErrors.cities}</div>
                   )}
-                  <SaveBtn onClick={saveCities} label="Save Cities" saving={saving}/>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-neutral-400">
+                      {saving ? 'Saving changes…' : 'Changes save automatically'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { resetCitiesForm(); setEditSection(null) }}
+                      className="px-4 py-1.5 text-xs font-bold bg-neutral-900 text-white rounded-xl hover:bg-neutral-700 transition"
+                    >
+                      Done
+                    </button>
+                  </div>
                 </div>
               ):(
                 <div className="px-5 py-3">
@@ -2859,7 +3280,7 @@ export default function LeadV2Page() {
                     <div className="flex flex-wrap gap-2 py-2">
                       {cities.map((c:any)=>(
                         <span key={c.id} className={`text-xs px-3 py-1 rounded-full border ${c.is_primary?'bg-neutral-900 text-white border-neutral-900':'bg-neutral-50 text-neutral-600 border-neutral-200'}`}>
-                          {c.name}{c.is_primary?' · Primary':''}
+                          {c.name}{c.state?`, ${c.state}`:''}{c.country && c.country !== 'India' ? `, ${c.country}` : ''}{c.is_primary?' · Primary':''}
                         </span>
                       ))}
                     </div>
@@ -2872,8 +3293,12 @@ export default function LeadV2Page() {
             <div className={`bg-white border border-neutral-200 rounded-2xl ${editingEvent ? 'overflow-visible' : 'overflow-hidden'}`}>
               <div className="px-5 py-3 border-b border-neutral-100 flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-400">Events · {events.length}</span>
-                <button onClick={()=>setEditingEvent({id:null,data:{event_type:'',event_date:'',slot:'',pax:'',venue:'',city_id:cities[0]?.id||'',date_status:'confirmed',start_time:'',end_time:''}})}
-                  className="text-[10px] font-semibold text-neutral-400 hover:text-neutral-800 transition">+ Add Event</button>
+                <button disabled={isConverted} title={isConverted ? 'Converted leads cannot be edited' : undefined} onClick={()=>{
+                  if (isConverted) return
+                  setEventErrors({})
+                  setEditingEvent({id:null,data:{event_type:'',event_date:'',slot:'',pax:'',venue:'',city_id:primaryCity?.id||cities[0]?.id||'',date_status:'confirmed',start_time:'',end_time:'',description:''}})
+                }}
+                  className={`text-[10px] font-semibold transition ${isConverted ? 'text-neutral-300 cursor-not-allowed' : 'text-neutral-400 hover:text-neutral-800'}`}>+ Add Event</button>
               </div>
               <div className="divide-y divide-neutral-50">
                 {events.length===0&&!editingEvent&&<p className="px-5 py-4 text-xs text-neutral-400">No events yet.</p>}
@@ -2996,7 +3421,9 @@ export default function LeadV2Page() {
                             ) : (
                               <CalendarInput
                                 value={editingEvent!.data.event_date?.slice(0,10)||''}
-                                onChange={v=>setEditingEvent(ev2=>ev2?{...ev2,data:{...ev2.data,event_date:v}}:ev2)}
+                                preferredYear={preferredEventCalendar?.y}
+                                preferredMonth={preferredEventCalendar?.m}
+                                onChange={handleEventDateChange}
                                 className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none focus:border-neutral-600 transition h-[38px] flex items-center ${eventErrors.event_date ? 'field-error' : 'border-neutral-200'} ${eventErrors.event_date && eventShake ? 'shake' : ''}`}
                               />
                             )}
@@ -3148,11 +3575,7 @@ export default function LeadV2Page() {
                             <VenueAutocomplete
                               value={editingEvent!.data.venue || ''}
                               placeholder="Search venue…"
-                              locationHint={(() => {
-                                const cityId = editingEvent!.data.city_id
-                                const cityMatch = cities.find((c: any) => c.id === cityId)
-                                return cityMatch ? `${cityMatch.name}, ${cityMatch.state}` : ''
-                              })()}
+                              locationHint={getVenueLocationHint(editingEvent!.data.city_id)}
                               className="w-full text-sm px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600 transition"
                               onChange={val => setEditingEvent(prev => {
                                 if (!prev) return prev
@@ -3178,19 +3601,17 @@ export default function LeadV2Page() {
                               })}
                             />
                           </div>
-                          {cities.length>0&&(
-                            <div>
-                              <label className="text-[10px] uppercase tracking-widest font-semibold text-neutral-400 block mb-1">City</label>
-                              <select value={editingEvent!.data.city_id||''} onChange={e2=>setEditingEvent(e=>e?{...e,data:{...e.data,city_id:e2.target.value}}:e)}
-                                className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none focus:border-neutral-600 transition ${eventErrors.city_id ? 'field-error' : 'border-neutral-200'} ${eventErrors.city_id && eventShake ? 'shake' : ''}`}>
-                                <option value="">No city</option>
-                                {cities.map((c:any)=><option key={c.id} value={c.id}>{c.name}</option>)}
-                              </select>
-                              {eventErrors.city_id && (
-                                <div className="text-xs text-red-600 mt-1 font-medium">{eventErrors.city_id}</div>
-                              )}
-                            </div>
-                          )}
+                          {renderEventCityField()}
+                          <div className="sm:col-span-2">
+                            <label className="text-[10px] uppercase tracking-widest font-semibold text-neutral-400 block mb-1">Notes / Special Instructions</label>
+                            <textarea
+                              rows={2}
+                              value={editingEvent!.data.description || ''}
+                              onChange={e2=>setEditingEvent(prev=>prev?{...prev,data:{...prev.data,description:e2.target.value}}:prev)}
+                              placeholder="Sales notes or special coverage instructions (carries over to the project)..."
+                              className="w-full text-sm px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600 transition resize-none"
+                            />
+                          </div>
                         </div>
                         <div className="flex items-center gap-2 pt-2 border-t border-neutral-200">
                           <button onClick={saveEvent} disabled={saving} className="px-4 py-2 text-xs font-bold bg-neutral-900 text-white rounded-xl disabled:opacity-40 hover:bg-neutral-700 transition">{saving?'Saving…':'Save'}</button>
@@ -3223,7 +3644,11 @@ export default function LeadV2Page() {
                             )
                           })()}
                           <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                            {ev.city_name&&<span className="text-[10px] text-neutral-400">{ev.city_name}</span>}
+                            {ev.city_name&&(
+                              <span className={`text-[10px] ${cities.some((c:any)=>Number(c.id)===Number(ev.city_id))?'text-neutral-400':'text-amber-700 font-semibold'}`}>
+                                {ev.city_name}{!cities.some((c:any)=>Number(c.id)===Number(ev.city_id))?' (City removed)':''}
+                              </span>
+                            )}
                             {ev.pax!=null&&<span className="text-[10px] text-neutral-400">{ev.pax} guests</span>}
                             {(ev.start_time || ev.end_time) && (
                               <span className="text-[10px] text-neutral-500 font-medium">
@@ -3231,6 +3656,12 @@ export default function LeadV2Page() {
                               </span>
                             )}
                           </div>
+                          {ev.description && ev.description.trim() && (
+                            <div className="text-[11px] text-neutral-500 mt-1 leading-snug">
+                              <span className="font-medium text-neutral-400">Note: </span>
+                              {ev.description}
+                            </div>
+                          )}
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
                           <div className="text-right">
@@ -3244,8 +3675,13 @@ export default function LeadV2Page() {
                             </div>
                             {ev.slot&&<div className="text-[10px] text-neutral-400">{ev.slot}</div>}
                           </div>
-                          <button onClick={()=>setEditingEvent({id:ev.id,data:{event_type:ev.event_type||'',event_date:toISTDateInput(ev.event_date),slot:ev.slot||'',pax:ev.pax||'',venue:ev.venue||'',city_id:ev.city_id||'',date_status:ev.date_status||'confirmed',start_time:ev.start_time||'',end_time:ev.end_time||''}})}
-                            className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition text-[10px] font-semibold text-neutral-400 hover:text-neutral-800">Edit</button>
+                          <button disabled={isConverted} title={isConverted ? 'Converted leads cannot be edited' : undefined} onClick={()=>{
+                            if (isConverted) return
+                            const ym = ev.date_status === 'tba' ? null : parseCalendarYM(ev.event_date)
+                            if (ym) setLastEventCalendar(ym)
+                            setEditingEvent({id:ev.id,data:{event_type:ev.event_type||'',event_date:toISTDateInput(ev.event_date),slot:ev.slot||'',pax:ev.pax||'',venue:ev.venue||'',city_id:ev.city_id||'',date_status:ev.date_status||'confirmed',start_time:ev.start_time||'',end_time:ev.end_time||'',description:ev.description||''}})
+                          }}
+                            className={`opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition text-[10px] font-semibold ${isConverted ? 'text-neutral-300 cursor-not-allowed' : 'text-neutral-400 hover:text-neutral-800'}`}>Edit</button>
                         </div>
                       </div>
                     )}
@@ -3370,7 +3806,9 @@ export default function LeadV2Page() {
                         ) : (
                           <CalendarInput
                             value={editingEvent.data.event_date || ''}
-                            onChange={v=>setEditingEvent(ev2=>ev2?{...ev2,data:{...ev2.data,event_date:v}}:ev2)}
+                            preferredYear={preferredEventCalendar?.y}
+                            preferredMonth={preferredEventCalendar?.m}
+                            onChange={handleEventDateChange}
                             className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none focus:border-neutral-600 transition h-[38px] flex items-center ${eventErrors.event_date ? 'field-error' : 'border-neutral-200'} ${eventErrors.event_date && eventShake ? 'shake' : ''}`}
                           />
                         )}
@@ -3522,11 +3960,7 @@ export default function LeadV2Page() {
                         <VenueAutocomplete
                           value={editingEvent.data.venue || ''}
                           placeholder="Search venue…"
-                          locationHint={(() => {
-                            const cityId = editingEvent.data.city_id
-                            const cityMatch = cities.find((c: any) => c.id === cityId)
-                            return cityMatch ? `${cityMatch.name}, ${cityMatch.state}` : ''
-                          })()}
+                          locationHint={getVenueLocationHint(editingEvent.data.city_id)}
                           className="w-full text-sm px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600 transition"
                           onChange={val => setEditingEvent(prev => {
                             if (!prev) return prev
@@ -3552,19 +3986,17 @@ export default function LeadV2Page() {
                           })}
                         />
                       </div>
-                      {cities.length>0&&(
-                        <div>
-                          <label className="text-[10px] uppercase tracking-widest font-semibold text-neutral-400 block mb-1">City</label>
-                          <select value={editingEvent.data.city_id||''} onChange={e2=>setEditingEvent(e=>e?{...e,data:{...e.data,city_id:e2.target.value}}:e)}
-                            className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none focus:border-neutral-600 transition ${eventErrors.city_id ? 'field-error' : 'border-neutral-200'} ${eventErrors.city_id && eventShake ? 'shake' : ''}`}>
-                            <option value="">No city</option>
-                            {cities.map((c:any)=><option key={c.id} value={c.id}>{c.name}</option>)}
-                          </select>
-                          {eventErrors.city_id && (
-                            <div className="text-xs text-red-600 mt-1 font-medium">{eventErrors.city_id}</div>
-                          )}
-                        </div>
-                      )}
+                      {renderEventCityField()}
+                      <div className="sm:col-span-2">
+                        <label className="text-[10px] uppercase tracking-widest font-semibold text-neutral-400 block mb-1">Notes / Special Instructions</label>
+                        <textarea
+                          rows={2}
+                          value={editingEvent.data.description || ''}
+                          onChange={e2=>setEditingEvent(prev=>prev?{...prev,data:{...prev.data,description:e2.target.value}}:prev)}
+                          placeholder="Sales notes or special coverage instructions (carries over to the project)..."
+                          className="w-full text-sm px-3 py-2 rounded-xl border border-neutral-200 bg-white outline-none focus:border-neutral-600 transition resize-none"
+                        />
+                      </div>
                     </div>
                     <div className="flex items-center gap-2 pt-2 border-t border-neutral-200">
                       <button onClick={saveEvent} disabled={saving} className="px-4 py-2 text-xs font-bold bg-neutral-900 text-white rounded-xl disabled:opacity-40 hover:bg-neutral-700 transition">{saving?'Saving…':'Add Event'}</button>
@@ -3700,17 +4132,23 @@ export default function LeadV2Page() {
         )}
 
         {/* ═══ QUOTES ═══ */}
-        {tab==='quotes'&&(
+        {tab==='quotes'&&(() => {
+          const acceptedGroupId =
+            groups.find((g: any) => (versionsByGroup[g.id] || []).some((v: any) => String(v.status || '').toUpperCase() === 'ACCEPTED'))?.id ?? null
+          return (
           <div className="max-w-4xl space-y-6">
             <div className="flex items-center justify-between relative">
               <span className="text-xs text-neutral-500">{quotes.length} version{quotes.length!==1?'s':''} across {groups.length} group{groups.length!==1?'s':''}</span>
               <button
+                disabled={acceptedGroupId !== null}
+                title={acceptedGroupId !== null ? 'A quote is already accepted for this lead' : undefined}
                 onClick={() => {
+                  if (acceptedGroupId !== null) return
                   setQuoteBrideName(lead?.bride_name || '')
                   setQuoteGroomName(lead?.groom_name || '')
                   setShowNewQuoteForm(!showNewQuoteForm)
                 }}
-                className="text-xs font-bold px-4 py-2 bg-neutral-900 text-white rounded-xl hover:bg-neutral-700 transition"
+                className="text-xs font-bold px-4 py-2 bg-neutral-900 text-white rounded-xl hover:bg-neutral-700 disabled:opacity-40 disabled:cursor-not-allowed transition"
               >
                 + New Quote Group
               </button>
@@ -3829,8 +4267,9 @@ export default function LeadV2Page() {
             {groups.map((group: any) => {
               const versions = versionsByGroup[group.id] || []
               const hasSentOrExpired = versions.some((v: any) => ['SENT', 'ACCEPTED', 'EXPIRED'].includes(v.status?.toUpperCase()))
+              const lockedByAccepted = acceptedGroupId !== null && acceptedGroupId !== group.id
               return (
-                <div key={group.id} className="bg-white border border-neutral-200 rounded-2xl overflow-hidden shadow-sm">
+                <div key={group.id} className={`bg-white border border-neutral-200 rounded-2xl overflow-hidden shadow-sm ${lockedByAccepted ? 'opacity-65' : ''}`}>
                   {/* Group Header */}
                   <div className="px-5 py-4 border-b border-neutral-100 bg-neutral-50/50 flex items-center justify-between gap-4">
                     <div className="flex-1 min-w-0">
@@ -3873,8 +4312,9 @@ export default function LeadV2Page() {
                       </button>
                       <button
                         onClick={() => handleCreateVersion(group.id)}
-                        disabled={creatingVersion === group.id}
-                        className="text-xs font-bold text-white bg-neutral-900 hover:bg-neutral-800 px-3 py-1.5 rounded-lg transition disabled:opacity-50"
+                        disabled={creatingVersion === group.id || lockedByAccepted}
+                        title={lockedByAccepted ? 'Another quote group is already accepted for this lead' : undefined}
+                        className="text-xs font-bold text-white bg-neutral-900 hover:bg-neutral-800 px-3 py-1.5 rounded-lg transition disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {creatingVersion === group.id ? 'Creating...' : '+ New Version'}
                       </button>
@@ -4033,7 +4473,8 @@ export default function LeadV2Page() {
               )
             })}
           </div>
-        )}
+          )
+        })()}
 
       </div>
 

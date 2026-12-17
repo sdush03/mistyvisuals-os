@@ -18,43 +18,65 @@ function ProposalContent({ token }: { token: string }) {
   useEffect(() => {
     let active = true
 
-    // Check if returning from Razorpay
+    // Check if returning from Razorpay with verified callback parameters
     const payment = searchParams.get('payment')
     const tId = searchParams.get('tierId')
+    const rzpPaymentId = searchParams.get('razorpay_payment_id')
+    const rzpLinkId = searchParams.get('razorpay_payment_link_id')
+    const rzpRefId = searchParams.get('razorpay_payment_link_reference_id') || ''
+    const rzpStatus = searchParams.get('razorpay_payment_link_status')
+    const rzpSignature = searchParams.get('razorpay_signature')
 
-    if (payment === 'success') {
-       fetch(`/api/proposals/${token}/confirm-payment`, {
-         method: 'POST',
-         headers: { 'Content-Type': 'application/json' },
-         body: JSON.stringify({ tierId: tId })
-       }).then(() => {
-         if (active) {
-           setAccepted(true)
-           setPaymentUrl(null)
-         }
-       }).catch(() => {})
-    }
+    const hasVerifiedRazorpayCallback = Boolean(
+      payment === 'success' &&
+      rzpPaymentId &&
+      rzpLinkId &&
+      rzpStatus === 'paid' &&
+      rzpSignature
+    )
 
-    fetch(`/api/proposals/${token}?_t=${Date.now()}`, {
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' }
-    })
-      .then((res) => res.json())
-      .then((data) => {
+    ;(async () => {
+      try {
+        if (hasVerifiedRazorpayCallback) {
+          const confirmRes = await fetch(`/api/proposals/${token}/confirm-payment`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              tierId: tId,
+              razorpay_payment_id: rzpPaymentId,
+              razorpay_payment_link_id: rzpLinkId,
+              razorpay_payment_link_reference_id: rzpRefId,
+              razorpay_payment_link_status: rzpStatus,
+              razorpay_signature: rzpSignature,
+            })
+          })
+          if (confirmRes.ok && active) {
+            setPaymentUrl(null)
+          }
+        }
+
+        const res = await fetch(`/api/proposals/${token}?_t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' }
+        })
+        const data = await res.json()
         if (!active) return
         if (data.redirectToken) {
-           window.location.replace('/p/' + data.redirectToken)
-           return
+          window.location.replace('/p/' + data.redirectToken)
+          return
         }
         if (data.error || data.message) throw new Error(data.message || data.error)
         setSnapshot(data)
-        if (data.status === 'ACCEPTED' || data.status === 'ADVANCE_AWAITING' || payment === 'success') {
+        if (data.status === 'ACCEPTED' || data.status === 'ADVANCE_AWAITING') {
           setAccepted(true)
           if (data.paymentUrl) setPaymentUrl(data.paymentUrl)
         }
-      })
-      .catch((err) => setError(err?.message || 'Proposal not found or expired.'))
-      .finally(() => { if (active) setLoading(false) })
+      } catch (err: any) {
+        if (active) setError(err?.message || 'Proposal not found or expired.')
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
 
     // ── Time tracking (visibility + idle aware) ─────────────────
     let viewId: number | null = null
@@ -168,7 +190,10 @@ function ProposalContent({ token }: { token: string }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tierId, signatureName, signatureImage, signatureImageDark }),
       })
-      if (!res.ok) throw new Error()
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}))
+        throw new Error(errBody?.error || errBody?.message || 'Error accepting proposal.')
+      }
       const data = await res.json()
 
       if (data.paymentUrl) {
@@ -188,8 +213,8 @@ function ProposalContent({ token }: { token: string }) {
         },
       }))
       setAccepted(true)
-    } catch {
-      alert('Error accepting proposal.')
+    } catch (err: any) {
+      alert(err?.message || 'Error accepting proposal.')
       setAccepting(false)
     }
   }

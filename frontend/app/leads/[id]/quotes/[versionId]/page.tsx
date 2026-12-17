@@ -125,7 +125,7 @@ type PricingSummary = {
   minimumPrice: number
 }
 
-type QuoteStatus = 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'SENT' | 'EXPIRED' | 'ACCEPTED' | 'ADMIN_REJECTED'
+type QuoteStatus = 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'SENT' | 'ADVANCE_AWAITING' | 'EXPIRED' | 'ACCEPTED' | 'REJECTED' | 'ADMIN_REJECTED' | 'SUPERSEDED'
 
 type CatalogItem = {
   id: number
@@ -801,13 +801,29 @@ const QuoteBuilderPage = () => {
   }, [draft.pricingItems, draft.events, deliverablesCatalog])
   
   const autosaveTimer = useRef<NodeJS.Timeout | null>(null)
-  const pricingSyncTimer = useRef<NodeJS.Timeout | null>(null)
+  const draftLoadedRef = useRef(false)
+  const lastSavedDraftRef = useRef<string | null>(null)
+  const lastPricingKeyRef = useRef<string | null>(null)
+  const latestDraftRef = useRef(draft)
+  latestDraftRef.current = draft
   const autoCurateInitRef = useRef(false)
+
+  const getPricingKey = (d: QuoteDraft) =>
+    JSON.stringify({
+      pricingItems: d.pricingItems,
+      overridePrice: d.overridePrice,
+      overrideReason: d.overrideReason,
+      pricingMode: d.pricingMode,
+      selectedTierId: d.selectedTierId,
+      tiers: d.tiers,
+      events: (d.events || []).map((e: any) => ({ id: e.id, date: e.date, time: e.time })),
+    })
 
   const apiFetch = (input: RequestInfo, init: RequestInit = {}) => fetch(input, { credentials: 'include', headers: { 'Content-Type': 'application/json' }, ...init })
 
   useEffect(() => {
     let active = true
+    draftLoadedRef.current = false
     const load = async () => {
       try {
         const [versionRes, leadRes, teamRes, delRes, authRes, vidRes, photoRes, testRes, presetsRes] = await Promise.all([
@@ -885,6 +901,9 @@ const QuoteBuilderPage = () => {
         }, leadRes.ok ? leadData : null, fetchedStatus, { videos: videosData, photos: photosData, testimonials: testData })
 
         merged.events = normalizeEventDates(sortQuoteEvents(merged.events || []))
+        lastSavedDraftRef.current = JSON.stringify(merged)
+        lastPricingKeyRef.current = getPricingKey(merged)
+        draftLoadedRef.current = true
         setDraft(merged)
         setPricingSummary({
           calculatedPrice: Number(versionData?.calculatedPrice || 0),
@@ -926,7 +945,7 @@ const QuoteBuilderPage = () => {
 
 
   useEffect(() => {
-    if (autoCurateInitRef.current) return
+    if (autoCurateInitRef.current || isLocked) return
     if (!lead || !draft) return
     const events = Array.isArray(draft.events) ? draft.events : []
     if (events.length === 0) return
@@ -944,8 +963,9 @@ const QuoteBuilderPage = () => {
            const res = await apiFetch(`/api/public/covers`)
            const cV = await res.json().catch(() => [])
            if (Array.isArray(cV) && cV.length > 0) {
-              const uHero = { ...draft.hero, coverImageUrl: draft.hero?.coverImageUrl || cV[0] }
-              const uConnect = draft.connectCoverImageUrl || cV[1] || cV[0]
+              const latest = useQuoteBuilderStore.getState().draft
+              const uHero = { ...latest.hero, coverImageUrl: latest.hero?.coverImageUrl || cV[0] }
+              const uConnect = latest.connectCoverImageUrl || cV[1] || cV[0]
               updateDraft({ hero: uHero, connectCoverImageUrl: uConnect })
            }
         }
@@ -967,33 +987,44 @@ const QuoteBuilderPage = () => {
           const res = await apiFetch(`/api/photos/auto-curate`, { method: 'POST', body: JSON.stringify(payload) })
           const autoPickedUrls = await res.json().catch(() => [])
           if (Array.isArray(autoPickedUrls) && autoPickedUrls.length > 0) {
-            updateDraft({ moodboard: autoPickedUrls })
+            const latest = useQuoteBuilderStore.getState().draft
+            if (!Array.isArray(latest.moodboard) || latest.moodboard.length === 0) {
+              updateDraft({ moodboard: autoPickedUrls })
+            }
           }
         }
 
         if (needsCovers) {
-          const cloneEvents = [...events]
-          let changed = false
-          for (let i = 0; i < cloneEvents.length; i++) {
-            if (!cloneEvents[i].coverImageUrl) {
+          const pickedCovers: Record<string, string> = {}
+          const exclude = events.map((e: any) => e.coverImageUrl).filter(Boolean)
+          for (let i = 0; i < events.length; i++) {
+            if (!events[i].coverImageUrl) {
               const payload = {
                 structuredEvents: [{
-                   name: String(cloneEvents[i].name || cloneEvents[i].originalType || ''),
-                   slot: String(cloneEvents[i].slot || ''),
-                   location: String(cloneEvents[i].location || '')
+                   name: String(events[i].name || events[i].originalType || ''),
+                   slot: String(events[i].slot || ''),
+                   location: String(events[i].location || '')
                 }],
                 requiredCount: 1,
-                excludeUrls: cloneEvents.map((e: any) => e.coverImageUrl).filter(Boolean),
+                excludeUrls: exclude,
               }
               const res = await apiFetch(`/api/photos/auto-curate`, { method: 'POST', body: JSON.stringify(payload) })
               const dt = await res.json().catch(() => [])
-              if (dt && dt[0]) {
-                cloneEvents[i].coverImageUrl = dt[0].url || dt[0]
-                changed = true
+              const pickedUrl = dt && dt[0] ? (dt[0].url || dt[0]) : null
+              if (pickedUrl) {
+                pickedCovers[events[i].id || String(i)] = pickedUrl
+                exclude.push(pickedUrl)
               }
             }
           }
-          if (changed) updateDraft({ events: cloneEvents })
+          if (Object.keys(pickedCovers).length > 0) {
+            const latest = useQuoteBuilderStore.getState().draft
+            const mergedEvents = (latest.events || []).map((ev: any, idx: number) => {
+              const url = pickedCovers[ev.id || String(idx)]
+              return !ev.coverImageUrl && url ? { ...ev, coverImageUrl: url } : ev
+            })
+            updateDraft({ events: mergedEvents })
+          }
         }
 
         if (!hasPortraits) {
@@ -1020,58 +1051,115 @@ const QuoteBuilderPage = () => {
     runAutoCurate()
   }, [draft, lead, updateDraft])
 
+  const flushDraftAndPricing = async (draftToSave: QuoteDraft, { forceCalculate = false, strictOverrideCheck = false } = {}) => {
+    if (autosaveTimer.current) {
+      clearTimeout(autosaveTimer.current)
+      autosaveTimer.current = null
+    }
+    const serialized = JSON.stringify(draftToSave)
+    const draftRes = await apiFetch(`/api/quote-versions/${versionId}/draft`, {
+      method: 'PATCH',
+      body: JSON.stringify({ draftDataJson: draftToSave }),
+    })
+    const draftData = await draftRes.json().catch(() => null)
+    if (!draftRes.ok) {
+      const msg = draftData?.error || 'Autosave failed — changes were not saved.'
+      setError(msg)
+      throw new Error(msg)
+    }
+    lastSavedDraftRef.current = serialized
+    if (draftData && draftData.status) setQuoteStatus(draftData.status)
+    setLastSavedAt(toISTISOString(new Date()))
+    setError((prev) => (prev && prev.includes('Autosave failed') ? null : prev))
+
+    const pricingKey = getPricingKey(draftToSave)
+    if (forceCalculate || pricingKey !== lastPricingKeyRef.current) {
+      const pricingPayload = (draftToSave.pricingItems || [])
+        .filter((i: any) => i.itemType && i.catalogId && Number(i.quantity) > 0)
+        .map((i: any) => ({
+          itemType: i.itemType,
+          catalogId: Number(i.catalogId),
+          quantity: Number(i.quantity),
+          unitPrice: Number(i.unitPrice),
+        }))
+      await apiFetch(`/api/quote-versions/${versionId}/pricing-items`, {
+        method: 'POST',
+        body: JSON.stringify({ items: pricingPayload }),
+      })
+
+      let salesOverridePrice = draftToSave.overridePrice ?? null
+      if (draftToSave.pricingMode !== 'TIERED') {
+        const activeTier = draftToSave.tiers?.find((t: any) => t.id === draftToSave.selectedTierId) || draftToSave.tiers?.[0]
+        if (activeTier) {
+          salesOverridePrice =
+            activeTier.discountedPrice != null && Number(activeTier.discountedPrice) > 0
+              ? Number(activeTier.discountedPrice)
+              : (activeTier.overridePrice ?? null)
+        }
+      }
+
+      if (strictOverrideCheck || salesOverridePrice === null || String(draftToSave.overrideReason || '').trim()) {
+        const reqRes = await apiFetch(`/api/quote-versions/${versionId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ salesOverridePrice, overrideReason: draftToSave.overrideReason || null }),
+        })
+        const reqData = await reqRes.json().catch(() => null)
+        if (!reqRes.ok && strictOverrideCheck) {
+          throw new Error(reqData?.error || 'Failed to update quote override')
+        }
+        if (reqData && reqData.status) setQuoteStatus(reqData.status)
+      }
+
+      const calcRes = await apiFetch(`/api/quote-versions/${versionId}/calculate`, { method: 'POST' })
+      if (calcRes.ok) {
+        const calcData = await calcRes.json().catch(() => null)
+        setPricingSummary({
+          calculatedPrice: Number(calcData?.calculatedPrice || 0),
+          targetPrice: Number(calcData?.targetPrice || 0),
+          minimumPrice: Number(calcData?.minimumPrice || 0),
+        })
+        lastPricingKeyRef.current = pricingKey
+      }
+    }
+  }
+
   useEffect(() => {
-    if (isLocked) return
+    if (isLocked || !draftLoadedRef.current) return
+    if (JSON.stringify(draft) === lastSavedDraftRef.current) return
     if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
     autosaveTimer.current = setTimeout(async () => {
+      autosaveTimer.current = null
       setSaving(true)
       try {
-        const res = await apiFetch(`/api/quote-versions/${versionId}/draft`, { method: 'PATCH', body: JSON.stringify({ draftDataJson: draft }) })
-        const data = await res.json().catch(() => null)
-        if (res.ok) {
-          if (data && data.status) setQuoteStatus(data.status)
-          setLastSavedAt(toISTISOString(new Date()))
-        }
+        await flushDraftAndPricing(draft)
+      } catch {
+        // Error state already surfaced by flushDraftAndPricing
       } finally {
         setSaving(false)
       }
-    }, 1500)
+    }, 900)
     return () => { if (autosaveTimer.current) clearTimeout(autosaveTimer.current) }
-  }, [draft, versionId, isLocked, setSaving, setLastSavedAt])
+  }, [draft, versionId, isLocked, setSaving, setLastSavedAt, setPricingSummary])
 
   useEffect(() => {
-    if (isLocked) return
-    if (pricingSyncTimer.current) clearTimeout(pricingSyncTimer.current)
-    pricingSyncTimer.current = setTimeout(async () => {
-      try {
-        const payload = draft.pricingItems.filter(i => i.itemType && i.catalogId && Number(i.quantity) > 0).map(i => ({
-           itemType: i.itemType, catalogId: Number(i.catalogId), quantity: Number(i.quantity), unitPrice: Number(i.unitPrice)
-        }))
-        await apiFetch(`/api/quote-versions/${versionId}/pricing-items`, { method: 'POST', body: JSON.stringify({ items: payload }) })
-        
-        let salesOverridePrice = draft.overridePrice ?? null;
-        if (draft.pricingMode !== 'TIERED') {
-           const activeTier = draft.tiers?.find((t: any) => t.id === draft.selectedTierId) || draft.tiers?.[0];
-           if (activeTier) {
-              salesOverridePrice = (activeTier.discountedPrice != null && Number(activeTier.discountedPrice) > 0)
-                 ? Number(activeTier.discountedPrice)
-                 : (activeTier.overridePrice ?? null);
-           }
-        }
-        
-        const reqRes = await apiFetch(`/api/quote-versions/${versionId}`, {
-           method: 'PATCH', body: JSON.stringify({ salesOverridePrice, overrideReason: draft.overrideReason || null })
-        })
-        const reqData = await reqRes.json().catch(() => null)
-        if (reqData && reqData.status) setQuoteStatus(reqData.status)
-        
-        const res = await apiFetch(`/api/quote-versions/${versionId}/calculate`, { method: 'POST' })
-        const data = await res.json()
-        setPricingSummary({ calculatedPrice: Number(data?.calculatedPrice || 0), targetPrice: Number(data?.targetPrice || 0), minimumPrice: Number(data?.minimumPrice || 0) })
-      } catch {}
-    }, 800)
-    return () => { if (pricingSyncTimer.current) clearTimeout(pricingSyncTimer.current) }
-  }, [draft.pricingItems, draft.overridePrice, draft.overrideReason, draft.pricingMode, draft.tiers, draft.selectedTierId, versionId, isLocked, setPricingSummary])
+    const flushOnLeave = () => {
+      if (isLocked || !draftLoadedRef.current) return
+      const current = latestDraftRef.current
+      if (JSON.stringify(current) === lastSavedDraftRef.current) return
+      fetch(`/api/quote-versions/${versionId}/draft`, {
+        method: 'PATCH',
+        keepalive: true,
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ draftDataJson: current }),
+      }).catch(() => {})
+    }
+    window.addEventListener('pagehide', flushOnLeave)
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave)
+      flushOnLeave()
+    }
+  }, [versionId, isLocked])
 
    // Sync Tiers when calculated price changes
    useEffect(() => {
@@ -1155,50 +1243,70 @@ const QuoteBuilderPage = () => {
       if (changed) updateDraft({ paymentSchedule: updated })
    }, [effectiveAgreedTotal, draft.paymentSchedule, isLocked, updateDraft])
 
-  const handleAction = async (endpoint: string, successMsg: string, extraPayload: any = {}) => {
-     if (endpoint === 'submit' || endpoint === 'send') {
-        const teamMembers = (draft.pricingItems || []).filter(i => i.itemType === 'TEAM_ROLE')
-        const events = draft.events || []
-        
-        // Ensure every event has at least one crew member
-        for (const ev of events) {
-           const evCrew = teamMembers.filter(tm => tm.eventId === ev.id)
-           if (evCrew.length === 0) {
-              alert(`Validation Error: ${ev.name || 'An event'} has no crew assigned. Please add at least 1 crew member to every event.`)
-              return
+  const validateBeforePublish = () => {
+     const teamMembers = (draft.pricingItems || []).filter(i => i.itemType === 'TEAM_ROLE')
+     const events = draft.events || []
+     for (const ev of events) {
+        if (teamMembers.filter(tm => tm.eventId === ev.id).length === 0) {
+           return `${ev.name || 'An event'} has no crew assigned. Please add at least 1 crew member to every event.`
+        }
+     }
+
+     const deliverables = (draft.pricingItems || []).filter(i => i.itemType === 'DELIVERABLE')
+     if (deliverables.length === 0) {
+        return 'Please add at least 1 deliverable.'
+     }
+
+     let hasPhotographer = false
+     let hasVideographer = false
+     teamMembers.forEach(c => {
+        const role = (c.label || '').toLowerCase()
+        if (role.includes('photo')) hasPhotographer = true
+        if (role.includes('video') || role.includes('cinemato')) hasVideographer = true
+     })
+     let hasPhotoDeliverable = false
+     let hasVideoDeliverable = false
+     deliverables.forEach(d => {
+        const cat = (d as any).category || deliverablesCatalog.find(c => c.id === d.catalogId)?.category || 'OTHER'
+        if (cat === 'PHOTO') hasPhotoDeliverable = true
+        if (cat === 'VIDEO') hasVideoDeliverable = true
+     })
+     if (hasPhotographer && !hasPhotoDeliverable) {
+        return 'You have a photographer in the schedule, but no photography deliverables are included.'
+     }
+     if (hasVideographer && !hasVideoDeliverable) {
+        return 'You have a videographer/cinematographer in the schedule, but no video deliverables are included.'
+     }
+
+     const tiers = draft.tiers || []
+     const activeTiers = draft.pricingMode !== 'TIERED'
+        ? [tiers.find((t: any) => t.id === draft.selectedTierId) || tiers[0]].filter(Boolean)
+        : tiers.filter((t: any) => t.name !== 'Bespoke')
+     for (const t of activeTiers) {
+        if (t.discountedPrice != null) {
+           const disc = Number(t.discountedPrice)
+           const base = Math.round(Number(t.overridePrice ?? t.price ?? 0))
+           if (!Number.isFinite(disc) || disc <= 0 || (base > 0 && disc > base)) {
+              return `${t.name || 'Tier'} Special Discount (₹${Math.round(disc || 0).toLocaleString('en-IN')}) must be between ₹1 and ₹${base.toLocaleString('en-IN')}.`
            }
         }
+     }
 
-        const deliverables = (draft.pricingItems || []).filter(i => i.itemType === 'DELIVERABLE')
-        if (deliverables.length === 0) {
-           alert("Validation Error: Please add at least 1 deliverable.")
-           return
+     const milestones = draft.paymentSchedule || []
+     if (milestones.length > 0) {
+        const totalPerc = milestones.reduce((sum: number, m: any) => sum + Number(m.percentage || 0), 0)
+        if (Math.round(totalPerc) !== 100) {
+           return `Payment milestone percentages must sum to 100% (currently ${totalPerc}%).`
         }
+     }
+     return null
+  }
 
-        let hasPhotographer = false
-        let hasVideographer = false
-        
-        teamMembers.forEach(c => {
-           const role = (c.label || '').toLowerCase()
-           if (role.includes('photo')) hasPhotographer = true
-           if (role.includes('video') || role.includes('cinemato')) hasVideographer = true
-        })
-
-        let hasPhotoDeliverable = false
-        let hasVideoDeliverable = false
-        
-        deliverables.forEach(d => {
-           const cat = (d as any).category || deliverablesCatalog.find(c => c.id === d.catalogId)?.category || 'OTHER'
-           if (cat === 'PHOTO') hasPhotoDeliverable = true
-           if (cat === 'VIDEO') hasVideoDeliverable = true
-        })
-
-        if (hasPhotographer && !hasPhotoDeliverable) {
-           alert("Validation Error: You have a photographer in the schedule, but no photography deliverables are included.")
-           return
-        }
-        if (hasVideographer && !hasVideoDeliverable) {
-           alert("Validation Error: You have a videographer/cinematographer in the schedule, but no video deliverables are included.")
+  const handleAction = async (endpoint: string, successMsg: string, extraPayload: any = {}) => {
+     if (endpoint === 'submit' || endpoint === 'send') {
+        const validationError = validateBeforePublish()
+        if (validationError) {
+           alert(`Validation Error: ${validationError}`)
            return
         }
      }
@@ -1215,31 +1323,9 @@ const QuoteBuilderPage = () => {
              }
            : draft
 
-        // Flush any pending draft + pricing saves so the server has the latest data
-        // before computing the approval hash or sending (prevents autosave race condition)
+        // Flush any pending draft + pricing saves sequentially before submit/send
         if (endpoint === 'submit' || endpoint === 'send') {
-           if (autosaveTimer.current) { clearTimeout(autosaveTimer.current); autosaveTimer.current = null }
-           if (pricingSyncTimer.current) { clearTimeout(pricingSyncTimer.current); pricingSyncTimer.current = null }
-           
-           // 1. Save the latest draft
-           await apiFetch(`/api/quote-versions/${versionId}/draft`, { method: 'PATCH', body: JSON.stringify({ draftDataJson: syncedDraft }) })
-           
-           // 2. Sync pricing items + salesOverridePrice
-           const pricingPayload = syncedDraft.pricingItems.filter((i: any) => i.itemType && i.catalogId && Number(i.quantity) > 0).map((i: any) => ({
-              itemType: i.itemType, catalogId: Number(i.catalogId), quantity: Number(i.quantity), unitPrice: Number(i.unitPrice)
-           }))
-           await apiFetch(`/api/quote-versions/${versionId}/pricing-items`, { method: 'POST', body: JSON.stringify({ items: pricingPayload }) })
-           
-           let flushOverride = syncedDraft.overridePrice ?? null;
-           if (syncedDraft.pricingMode !== 'TIERED') {
-              const at = syncedDraft.tiers?.find((t: any) => t.id === syncedDraft.selectedTierId) || syncedDraft.tiers?.[0];
-              if (at) {
-                 flushOverride = (at.discountedPrice != null && Number(at.discountedPrice) > 0)
-                    ? Number(at.discountedPrice)
-                    : (at.overridePrice ?? null);
-              }
-           }
-           await apiFetch(`/api/quote-versions/${versionId}`, { method: 'PATCH', body: JSON.stringify({ salesOverridePrice: flushOverride, overrideReason: syncedDraft.overrideReason || null }) })
+           await flushDraftAndPricing(syncedDraft, { forceCalculate: true, strictOverrideCheck: true })
         }
 
        const payloadToSend = endpoint === 'send' ? { ...extraPayload, draftDataJson: syncedDraft } : extraPayload
@@ -1638,9 +1724,9 @@ const QuoteBuilderPage = () => {
             {actionNotice && <div className="mb-6 p-4 rounded-xl bg-emerald-50 text-emerald-700 text-sm font-medium border border-emerald-100">{actionNotice}</div>}
 
             {activeTab === 'cover' && <CoverTab draft={draft} updateDraft={updateDraft} onPickPhoto={() => setPickingPhotoFor({type: 'cover'})} randomCovers={randomCovers} />}
-            {activeTab === 'moodboard' && <MoodboardTab draft={draft} updateDraft={updateDraft} apiFetch={apiFetch} onPickPhoto={(idx?: number) => setPickingPhotoFor({type: 'moodboard', index: idx})} lead={lead} />}
-            {activeTab === 'testimonials' && <TestimonialsSelectionTab draft={draft} updateDraft={updateDraft} apiFetch={apiFetch} />}
-            {activeTab === 'schedule' && <ScheduleTab draft={draft} updateDraft={updateDraft} teamCatalog={teamRoles} apiFetch={apiFetch} onPickPhoto={(eventId: string) => setPickingPhotoFor({type: 'event', eventId})} lead={lead} teamPresets={presets.filter((p: any) => p.type === 'TEAM')} onQuickAddTeam={(eventId: string) => setQuickAddModal({ open: true, type: 'TEAM', eventId })} />}
+            {activeTab === 'moodboard' && <MoodboardTab draft={draft} updateDraft={updateDraft} apiFetch={apiFetch} onPickPhoto={(idx?: number) => setPickingPhotoFor({type: 'moodboard', index: idx})} lead={lead} isLocked={isLocked} />}
+            {activeTab === 'testimonials' && <TestimonialsSelectionTab draft={draft} updateDraft={updateDraft} apiFetch={apiFetch} isLocked={isLocked} />}
+            {activeTab === 'schedule' && <ScheduleTab draft={draft} updateDraft={updateDraft} teamCatalog={teamRoles} apiFetch={apiFetch} onPickPhoto={(eventId: string) => setPickingPhotoFor({type: 'event', eventId})} lead={lead} teamPresets={presets.filter((p: any) => p.type === 'TEAM')} onQuickAddTeam={(eventId: string) => setQuickAddModal({ open: true, type: 'TEAM', eventId })} isLocked={isLocked} />}
             {activeTab === 'deliverables' && <DeliverablesTab draft={draft} updateDraft={updateDraft} dCatalog={deliverablesCatalog} onPickBackground={() => setPickingPhotoFor({type: 'deliverables'})} deliverablePresets={presets.filter((p: any) => p.type === 'DELIVERABLE')} onQuickAddDeliverables={() => setQuickAddModal({ open: true, type: 'DELIVERABLE' })} />}
             {activeTab === 'addons' && <AddonsTab draft={draft} updateDraft={updateDraft} dCatalog={deliverablesCatalog} />}
             {activeTab === 'investment' && <InvestmentTab draft={draft} updateDraft={updateDraft} calculatedTotal={localCalculatedTotal} />}
@@ -1770,7 +1856,7 @@ const QuoteBuilderPage = () => {
                   snapshot={{
                      draftData: draft,
                      calculatedPrice: localCalculatedTotal,
-                     salesOverridePrice: draft.overridePrice
+                     salesOverridePrice: effectiveAgreedTotal
                   }} 
                   isPreview 
                />
@@ -1855,7 +1941,7 @@ const CoverTab = ({ draft, updateDraft, onPickPhoto, randomCovers }: any) => {
    )
 }
 
-const MoodboardTab = ({ draft, updateDraft, apiFetch, onPickPhoto, lead }: any) => {
+const MoodboardTab = ({ draft, updateDraft, apiFetch, onPickPhoto, lead, isLocked = false }: any) => {
    const mItems = draft.moodboard || []
    const notesText = String(lead?.notes || '').toLowerCase() + ' ' + String(lead?.requirements || '').toLowerCase()
    const isVipLead = lead?.important === true || lead?.important === 'yes'
@@ -1963,7 +2049,7 @@ const MoodboardTab = ({ draft, updateDraft, apiFetch, onPickPhoto, lead }: any) 
    }
 
    useEffect(() => {
-      if (mItems.length === 0 && !loadingAuto) {
+      if (!isLocked && mItems.length === 0 && !loadingAuto && !draft.moodboard) {
          autoFill()
       }
    // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2108,11 +2194,11 @@ const MoodboardTab = ({ draft, updateDraft, apiFetch, onPickPhoto, lead }: any) 
          </div>
          
          <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
-            {[...mItems].sort((a: any, b: any) => {
-               const sA = calculateLiveScore(liveTags[a.url || a] || a.tags || [])
-               const sB = calculateLiveScore(liveTags[b.url || b] || b.tags || [])
+            {mItems.map((item: any, originalIndex: number) => ({ item, originalIndex })).sort((a: any, b: any) => {
+               const sA = calculateLiveScore(liveTags[a.item.url || a.item] || a.item.tags || [])
+               const sB = calculateLiveScore(liveTags[b.item.url || b.item] || b.item.tags || [])
                return sB - sA
-            }).map((item: any, idx: number) => {
+            }).map(({ item, originalIndex }: any, idx: number) => {
                const img = typeof item === 'string' ? item : item.url
                const displayTags = liveTags[img] || item.tags || []
                
@@ -2125,7 +2211,7 @@ const MoodboardTab = ({ draft, updateDraft, apiFetch, onPickPhoto, lead }: any) 
                const hasMeta = displayTags.length > 0 || scoreText !== "Legacy"
                
                return (
-                  <div key={idx} 
+                  <div key={img || originalIndex} 
                      style={{ animationDelay: `${idx * 60}ms`, animationFillMode: 'both' }} 
                      className="animate-in fade-in slide-in-from-bottom-4 duration-700 aspect-[4/5] bg-neutral-100 rounded-3xl overflow-hidden relative group shadow-sm border border-neutral-200"
                   >
@@ -2160,8 +2246,8 @@ const MoodboardTab = ({ draft, updateDraft, apiFetch, onPickPhoto, lead }: any) 
 
                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col justify-end p-4">
                         <div className="flex items-center justify-center gap-3">
-                           <button onClick={() => onPickPhoto(idx)} className="w-10 h-10 bg-white/20 hover:bg-white text-white hover:text-black backdrop-blur-md rounded-full flex items-center justify-center transition shadow-lg text-sm">✏️</button>
-                           <button onClick={() => remove(idx)} className="px-3 py-1.5 bg-red-500/80 hover:bg-red-600 text-white backdrop-blur-md rounded-full flex items-center justify-center transition text-[10px] font-bold uppercase tracking-widest">Remove</button>
+                           <button onClick={() => onPickPhoto(originalIndex)} className="w-10 h-10 bg-white/20 hover:bg-white text-white hover:text-black backdrop-blur-md rounded-full flex items-center justify-center transition shadow-lg text-sm">✏️</button>
+                           <button onClick={() => remove(originalIndex)} className="px-3 py-1.5 bg-red-500/80 hover:bg-red-600 text-white backdrop-blur-md rounded-full flex items-center justify-center transition text-[10px] font-bold uppercase tracking-widest">Remove</button>
                         </div>
                      </div>
                   </div>
@@ -2238,7 +2324,7 @@ const MoodboardTab = ({ draft, updateDraft, apiFetch, onPickPhoto, lead }: any) 
    )
 }
 
-const ScheduleTab = ({ draft, updateDraft, teamCatalog, apiFetch, onPickPhoto, lead, teamPresets = [], onQuickAddTeam }: any) => {
+const ScheduleTab = ({ draft, updateDraft, teamCatalog, apiFetch, onPickPhoto, lead, teamPresets = [], onQuickAddTeam, isLocked = false }: any) => {
    const events = draft.events || []
    const sortedEvents = useMemo(() => sortQuoteEvents(events), [events])
    const dayNumberByEventId = useMemo(() => {
@@ -2287,16 +2373,21 @@ const ScheduleTab = ({ draft, updateDraft, teamCatalog, apiFetch, onPickPhoto, l
       }
    }
 
-   const existingEventTypes = useMemo(() => {
-      return new Set(events.map((e: any) => (e.originalType || e.name || '').toLowerCase()))
+   const existingLeadEventIds = useMemo(() => {
+      return new Set(events.map((e: any) => e.lead_event_id ? Number(e.lead_event_id) : null).filter(Boolean))
+   }, [events])
+
+   const existingUntrackedEventTypes = useMemo(() => {
+      return new Set(events.filter((e: any) => !e.lead_event_id).map((e: any) => (e.originalType || e.name || '').toLowerCase()))
    }, [events])
 
    const availableLeadEvents = useMemo(() => {
       return leadEvents.filter((le: any) => {
+         if (le.id && existingLeadEventIds.has(Number(le.id))) return false
          const type = (le.event_type || '').toLowerCase()
-         return type && !existingEventTypes.has(type)
+         return type && (existingLeadEventIds.size > 0 || !existingUntrackedEventTypes.has(type))
       })
-   }, [leadEvents, existingEventTypes])
+   }, [leadEvents, existingLeadEventIds, existingUntrackedEventTypes])
 
    const addEventFromLead = (leadEvent: any) => {
       const rawT = [leadEvent.start_time, leadEvent.end_time].filter(Boolean).join(' - ')
@@ -2304,6 +2395,7 @@ const ScheduleTab = ({ draft, updateDraft, teamCatalog, apiFetch, onPickPhoto, l
       const eventTitle = personalizeEventName(leadEvent.event_type || 'Event', lead)
       const newEvent: QuoteEvent = {
          id: generateId(),
+         lead_event_id: leadEvent.id,
          originalType: leadEvent.event_type,
          name: eventTitle,
          date: leadEvent.event_date || '',
@@ -2313,7 +2405,7 @@ const ScheduleTab = ({ draft, updateDraft, teamCatalog, apiFetch, onPickPhoto, l
          slot: leadEvent.slot || null,
          venue_metadata: leadEvent.venue_metadata || null,
          date_status: leadEvent.date_status || 'confirmed',
-      }
+      } as any
       updateDraft({ events: [...events, newEvent] })
       setAddDropdownOpen(false)
    }
@@ -2419,41 +2511,57 @@ const ScheduleTab = ({ draft, updateDraft, teamCatalog, apiFetch, onPickPhoto, l
    }
 
    const isAllTeamUsed = (eventId: string) => {
+      const activeTeam = teamCatalog.filter((c: any) => c.active)
+      if (activeTeam.length === 0) return false
       const usedCatalogIds = new Set(draft.pricingItems.filter((i: any) => i.itemType === 'TEAM_ROLE' && i.eventId === eventId).map((i: any) => i.catalogId))
-      return teamCatalog.filter((c: any) => c.active).every((c: any) => usedCatalogIds.has(c.id))
+      return activeTeam.every((c: any) => usedCatalogIds.has(c.id))
    }
    const updateItem = (id: string, p: any) => updateDraft({ pricingItems: draft.pricingItems.map((i: any) => i.id === id ? { ...i, ...p } : i) })
    const removeItem = (id: string) => updateDraft({ pricingItems: draft.pricingItems.filter((i: any) => i.id !== id) })
 
    const [loadingCovers, setLoadingCovers] = useState(false)
    const autoFillEvents = async () => {
+      if (isLocked) return
       setLoadingCovers(true)
-      const cloneEvents = [...events]
-      let changed = false
+      const pickedByEventId: Record<string, string> = {}
+      const exclude = events.map((e: any) => e.coverImageUrl).filter(Boolean)
       try {
-         for (let i = 0; i < cloneEvents.length; i++) {
-            if (!cloneEvents[i].coverImageUrl) {
+         for (let i = 0; i < events.length; i++) {
+            if (!events[i].coverImageUrl) {
                const payload = {
-                  leadEvents: [cloneEvents[i].name],
+                  structuredEvents: [{
+                     name: String(events[i].name || events[i].originalType || ''),
+                     slot: String(events[i].slot || ''),
+                     location: String(events[i].location || '')
+                  }],
                   requiredCount: 1,
-                  excludeUrls: cloneEvents.map(e => e.coverImageUrl).filter(Boolean)
+                  excludeUrls: exclude
                }
                const res = await apiFetch(`/api/photos/auto-curate`, { method: 'POST', body: JSON.stringify(payload) })
-               const dt = await res.json()
-               if (dt && dt[0]) {
-                  cloneEvents[i].coverImageUrl = dt[0].url || dt[0]
-                  changed = true
+               const dt = await res.json().catch(() => [])
+               const picked = dt && dt[0] ? (dt[0].url || dt[0]) : null
+               if (picked) {
+                  pickedByEventId[events[i].id || String(i)] = picked
+                  exclude.push(picked)
                }
             }
          }
-         if (changed) updateDraft({ events: cloneEvents })
+         if (Object.keys(pickedByEventId).length > 0) {
+            const latestEvents = useQuoteBuilderStore.getState().draft.events || []
+            updateDraft({
+               events: latestEvents.map((ev: any, idx: number) => {
+                  const url = pickedByEventId[ev.id || String(idx)]
+                  return !ev.coverImageUrl && url ? { ...ev, coverImageUrl: url } : ev
+               })
+            })
+         }
       } catch {} finally {
          setLoadingCovers(false)
       }
    }
 
    useEffect(() => {
-      if (events.some((e: any) => !e.coverImageUrl) && !loadingCovers) autoFillEvents()
+      if (!isLocked && events.some((e: any) => !e.coverImageUrl) && !loadingCovers) autoFillEvents()
    // eslint-disable-next-line react-hooks/exhaustive-deps
    }, [])
 
@@ -2756,7 +2864,7 @@ const ScheduleTab = ({ draft, updateDraft, teamCatalog, apiFetch, onPickPhoto, l
 }
 
 const DeliverablesTab = ({ draft, updateDraft, dCatalog, onPickBackground, deliverablePresets = [], onQuickAddDeliverables }: any) => {
-   const globalItemTypes = draft.pricingItems.filter((i: any) => i.itemType === 'DELIVERABLE' || !i.eventId)
+   const globalItemTypes = draft.pricingItems.filter((i: any) => i.itemType === 'DELIVERABLE')
    const bgUrl = draft.whatsIncludedBackground || ''
    const isVideo = bgUrl && (bgUrl.includes('.mp4') || bgUrl.includes('.webm') || bgUrl.includes('/api/videos/file'))
 
@@ -2803,24 +2911,23 @@ const DeliverablesTab = ({ draft, updateDraft, dCatalog, onPickBackground, deliv
    const updateItem = (id: string, p: any) => updateDraft({ pricingItems: draft.pricingItems.map((i: any) => i.id === id ? { ...i, ...p } : i) })
    const removeItem = (id: string) => updateDraft({ pricingItems: draft.pricingItems.filter((i: any) => i.id !== id) })
 
-   // Drag-to-reorder within same phase+category
+   // Drag-to-reorder within same phase (optionally narrowed by category)
    const dragDelItem = useRef<string | null>(null)
    const dragDelOver = useRef<string | null>(null)
 
-   const reorderDeliverables = (phase: string, category: string) => {
+   const reorderDeliverables = (phase: string, category: string | null) => {
       const fromId = dragDelItem.current
       const toId = dragDelOver.current
       if (!fromId || !toId || fromId === toId) return
-      const groupItems = draft.pricingItems.filter((i: any) => {
+      const matchesGroup = (i: any) => {
          if (i.itemType !== 'DELIVERABLE') return false
+         if ((i.phase || 'WEDDING') !== phase) return false
+         if (!category) return true
          const cat = dCatalog.find((c: any) => c.id === i.catalogId)?.category || 'OTHER'
-         return (i.phase || 'WEDDING') === phase && cat === category
-      })
-      const rest = draft.pricingItems.filter((i: any) => {
-         if (i.itemType !== 'DELIVERABLE') return true
-         const cat = dCatalog.find((c: any) => c.id === i.catalogId)?.category || 'OTHER'
-         return !((i.phase || 'WEDDING') === phase && cat === category)
-      })
+         return cat === category
+      }
+      const groupItems = draft.pricingItems.filter(matchesGroup)
+      const rest = draft.pricingItems.filter((i: any) => !matchesGroup(i))
       const fromIdx = groupItems.findIndex((i: any) => i.id === fromId)
       const toIdx = groupItems.findIndex((i: any) => i.id === toId)
       if (fromIdx < 0 || toIdx < 0) return
@@ -2962,14 +3069,13 @@ const DeliverablesTab = ({ draft, updateDraft, dCatalog, onPickBackground, deliv
                               {phaseItems.map((t: any) => {
                                  const isLegacy = t.catalogId && dCatalog.find((c: any) => c.id === t.catalogId && !c.active);
                                  const defaultEmoji = '💍';
-                                 const preWedCat = dCatalog.find((c: any) => c.id === t.catalogId)?.category || 'OTHER'
                                  return (
                                     <div
                                        key={t.id}
                                        draggable={!isLegacy}
                                        onDragStart={() => { dragDelItem.current = t.id }}
                                        onDragEnter={() => { dragDelOver.current = t.id }}
-                                       onDragEnd={() => reorderDeliverables('PRE_WEDDING', preWedCat)}
+                                       onDragEnd={() => reorderDeliverables(phase, null)}
                                        onDragOver={(ev) => ev.preventDefault()}
                                        className="flex flex-col md:flex-row gap-4 md:items-center p-4 bg-neutral-50 border border-neutral-100 rounded-xl group transition-all cursor-grab active:cursor-grabbing active:opacity-60"
                                     >
@@ -3354,7 +3460,16 @@ const InvestmentTab = ({ draft, updateDraft, calculatedTotal }: any) => {
                                          <span className="absolute left-3 top-[26px] text-xs text-emerald-600 font-bold">₹</span>
                                          <CurrencyInput value={tier.discountedPrice ?? ''} onChange={(val) => {
                                            const n = [...(draft.tiers || [])]; n[idx] = { ...n[idx], discountedPrice: Number(val) || 0 }; updateDraft({ tiers: n })
-                                         }} className="w-full bg-white pl-7 pr-3 py-1.5 border border-emerald-100 rounded-lg text-sm font-bold text-emerald-700" placeholder="Final price" />
+                                         }} className={`w-full bg-white pl-7 pr-3 py-1.5 border rounded-lg text-sm font-bold ${
+                                           Number(tier.discountedPrice) <= 0 || Number(tier.discountedPrice) > Math.round(Number(tier.overridePrice ?? tier.price ?? 0))
+                                             ? 'border-rose-300 text-rose-700'
+                                             : 'border-emerald-100 text-emerald-700'
+                                         }`} placeholder="Final price" />
+                                         {(Number(tier.discountedPrice) <= 0 || Number(tier.discountedPrice) > Math.round(Number(tier.overridePrice ?? tier.price ?? 0))) ? (
+                                           <p className="text-[9px] text-rose-600 mt-1">Must be between ₹1 and ₹{Math.round(Number(tier.overridePrice ?? tier.price ?? 0)).toLocaleString('en-IN')}</p>
+                                         ) : (
+                                           <p className="text-[9px] text-neutral-400 mt-1">Auto-approves down to ₹{Math.round((Number(tier.price) || 0) * 0.9).toLocaleString('en-IN')} (10% off System Price)</p>
+                                         )}
                                        </div>
                                      </div>
                                    ) : (
@@ -3507,7 +3622,7 @@ const ConditionsTab = ({ draft, updateDraft }: any) => {
 
 
 
-const TestimonialsSelectionTab = ({ draft, updateDraft, apiFetch }: any) => {
+const TestimonialsSelectionTab = ({ draft, updateDraft, apiFetch, isLocked = false }: any) => {
    const [catalog, setCatalog] = useState<any[]>([])
    const [loading, setLoading] = useState(true)
    
@@ -3523,18 +3638,20 @@ const TestimonialsSelectionTab = ({ draft, updateDraft, apiFetch }: any) => {
          if (res.ok) {
             const data = await res.json()
             setCatalog(data)
-            
+            if (isLocked) return
+
             // Auto-prune stale testimonials from draft that are no longer in catalog
-            const currentIds = new Set(data.map((item: any) => item.id))
+            const hasSavedTestimonials = Array.isArray(draft.testimonials)
             const currentSelected = draft.testimonials || []
+            const currentIds = new Set(data.map((item: any) => item.id))
             const validSelected = currentSelected.filter((t: any) => currentIds.has(t.id))
             
             if (validSelected.length !== currentSelected.length) {
                updateDraft({ testimonials: validSelected })
             }
 
-            // Auto-select 5 if none selected and catalog exists
-            if (validSelected.length === 0 && data.length > 0) {
+            // Auto-select 5 only if testimonials were never initialized on this draft yet
+            if (!hasSavedTestimonials && data.length > 0) {
               const initial = data.slice(0, 5)
               updateDraft({ testimonials: initial })
             }

@@ -1,7 +1,7 @@
 'use client'
 import { useState, useEffect, useMemo } from 'react'
 
-const TAG_CATEGORIES = {
+const TAG_CATEGORIES: Record<string, string[]> = {
   Event: ['haldi', 'mehendi', 'wedding', 'sangeet', 'reception', 'engagement', 'pre wedding'],
   Subject: ['bride', 'groom', 'couple', 'family', 'dance', 'details'],
   Lighting: ['day', 'night', 'sunset', 'indoor', 'outdoor'],
@@ -10,92 +10,151 @@ const TAG_CATEGORIES = {
   Usage: ['deliverables', 'cover']
 }
 
+const normTag = (t: string) => String(t || '').trim().toLowerCase()
+
+const getTagCategory = (tag: string): string => {
+  const n = normTag(tag)
+  for (const [cat, tags] of Object.entries(TAG_CATEGORIES)) {
+    if (tags.includes(n)) return cat
+  }
+  return 'Other'
+}
+
+const getMediaKey = (m: any, tab: string) => `${tab}:${m?.id ?? m?.url ?? ''}`
+
 export default function PhotoPickerModal({ onClose, onSelect, onMultiSelect, multiSelect = false }: { onClose: () => void, onSelect: (photo: any) => void, onMultiSelect?: (photos: any[]) => void, multiSelect?: boolean }) {
   const [photos, setPhotos] = useState<any[]>([])
   const [videos, setVideos] = useState<any[]>([])
   const [activeTab, setActiveTab] = useState<'photos' | 'videos'>('photos')
   const [loading, setLoading] = useState(true)
-  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
   const [selectedTags, setSelectedTags] = useState<string[]>([])
-  const [showAllTags, setShowAllTags] = useState(false)
+  const [filtersExpanded, setFiltersExpanded] = useState(true)
 
   const apiFetch = (input: RequestInfo, init: RequestInit = {}) => fetch(input, { credentials: 'include', ...init })
 
   useEffect(() => {
     Promise.all([
-       apiFetch('/api/photos').then(res => res.json()),
-       apiFetch('/api/videos').then(res => res.json())
+       apiFetch('/api/photos').then(async res => {
+         if (!res.ok) throw new Error('Failed to load photos')
+         return res.json()
+       }),
+       apiFetch('/api/videos').then(async res => {
+         if (!res.ok) throw new Error('Failed to load videos')
+         return res.json()
+       })
     ])
       .then(([pData, vData]) => {
          setPhotos(Array.isArray(pData) ? pData : [])
          setVideos(Array.isArray(vData) ? vData : [])
       })
-      .catch(() => {})
+      .catch(() => setLoadError('Could not load media library. Please refresh or retry.'))
       .finally(() => setLoading(false))
   }, [])
 
-  // Build available tags from all media + preset categories
-  const availableTags = useMemo(() => {
-    const tagSet = new Set<string>()
-    Object.values(TAG_CATEGORIES).flat().forEach(t => tagSet.add(t))
-    const mediaList = activeTab === 'photos' ? photos : videos
-    mediaList.forEach(m => m.tags?.forEach((t: string) => tagSet.add(t)))
-    return Array.from(tagSet).sort()
-  }, [photos, videos, activeTab])
+  const rawList = activeTab === 'photos' ? photos : videos
 
-  // Tags that actually exist in current media (for showing counts)
-  const tagCounts = useMemo(() => {
+  // Total counts per normalized tag in current tab
+  const totalTagCounts = useMemo(() => {
     const counts: Record<string, number> = {}
-    const mediaList = activeTab === 'photos' ? photos : videos
-    mediaList.forEach(m => m.tags?.forEach((t: string) => {
-      counts[t] = (counts[t] || 0) + 1
-    }))
+    for (const m of rawList) {
+      const seen = new Set<string>()
+      for (const raw of m.tags || []) {
+        const t = normTag(raw)
+        if (t && !seen.has(t)) {
+          seen.add(t)
+          counts[t] = (counts[t] || 0) + 1
+        }
+      }
+    }
     return counts
-  }, [photos, videos, activeTab])
+  }, [rawList])
 
-  // Only show tags that have at least 1 photo
-  const activeTags = useMemo(() => {
-    return availableTags.filter(t => (tagCounts[t] || 0) > 0)
-  }, [availableTags, tagCounts])
+  // Categorized tags present on at least 1 item in current tab
+  const categorizedTags = useMemo(() => {
+    const groups: Array<{ category: string; tags: string[] }> = []
+    const assigned = new Set<string>()
+    for (const [category, presetTags] of Object.entries(TAG_CATEGORIES)) {
+      const present = presetTags.filter(t => (totalTagCounts[t] || 0) > 0)
+      present.forEach(t => assigned.add(t))
+      if (present.length > 0) groups.push({ category, tags: present })
+    }
+    const otherTags = Object.keys(totalTagCounts)
+      .filter(t => !assigned.has(t) && totalTagCounts[t] > 0)
+      .sort()
+    if (otherTags.length > 0) groups.push({ category: 'Other', tags: otherTags })
+    return groups
+  }, [totalTagCounts])
+
+  // Group selected tags by category: OR within a category, AND across categories
+  const selectedByCategory = useMemo(() => {
+    const map: Record<string, string[]> = {}
+    for (const tag of selectedTags) {
+      const cat = getTagCategory(tag)
+      if (!map[cat]) map[cat] = []
+      map[cat].push(tag)
+    }
+    return map
+  }, [selectedTags])
+
+  const matchesSelections = (item: any, byCat: Record<string, string[]>) => {
+    const catEntries = Object.entries(byCat)
+    if (catEntries.length === 0) return true
+    const itemTags = new Set((item.tags || []).map((t: string) => normTag(t)))
+    return catEntries.every(([, tags]) => tags.some(t => itemTags.has(t)))
+  }
 
   // Filter media by selected tags
   const currentMedia = useMemo(() => {
-    const mediaList = activeTab === 'photos' ? photos : videos
-    if (!selectedTags.length) return mediaList
-    return mediaList.filter(m =>
-      selectedTags.every(tag => m.tags?.includes(tag))
-    )
-  }, [activeTab, photos, videos, selectedTags])
+    return rawList.filter(m => matchesSelections(m, selectedByCategory))
+  }, [rawList, selectedByCategory])
+
+  // Dynamic count per tag given selections in OTHER categories
+  const liveTagCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const { category, tags } of categorizedTags) {
+      const otherSelections: Record<string, string[]> = {}
+      for (const [c, ts] of Object.entries(selectedByCategory)) {
+        if (c !== category) otherSelections[c] = ts
+      }
+      const eligible = rawList.filter(m => matchesSelections(m, otherSelections))
+      for (const t of tags) {
+        counts[t] = eligible.filter(m => (m.tags || []).some((raw: string) => normTag(raw) === t)).length
+      }
+    }
+    return counts
+  }, [categorizedTags, selectedByCategory, rawList])
 
   const toggleTag = (tag: string) => {
+    const n = normTag(tag)
     setSelectedTags(prev =>
-      prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag]
+      prev.includes(n) ? prev.filter(t => t !== n) : [...prev, n]
     )
-    setSelected(new Set()) // Reset selection when filters change
   }
 
-  const toggleSelect = (idx: number) => {
+  const toggleSelect = (key: string) => {
     setSelected(prev => {
       const next = new Set(prev)
-      if (next.has(idx)) next.delete(idx)
-      else next.add(idx)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
       return next
     })
   }
 
   const handleConfirm = () => {
-    const selectedPhotos = Array.from(selected)
-      .sort((a, b) => a - b)
-      .map(idx => currentMedia[idx])
-      .filter(Boolean)
+    const allItems = [...photos, ...videos]
+    const seen = new Set<string>()
+    const selectedPhotos = allItems.filter(m => {
+      const tab = photos.includes(m) ? 'photos' : 'videos'
+      const k = getMediaKey(m, tab)
+      if (!selected.has(k) || seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
     if (onMultiSelect) onMultiSelect(selectedPhotos)
     onClose()
   }
-
-  // Show max 12 tags initially, expand with "Show more"
-  const VISIBLE_TAG_COUNT = 12
-  const visibleTags = showAllTags ? activeTags : activeTags.slice(0, VISIBLE_TAG_COUNT)
-  const hasMoreTags = activeTags.length > VISIBLE_TAG_COUNT
 
   return (
     <div className="fixed inset-0 z-[200] bg-black/80 flex items-center justify-center p-4 backdrop-blur-md animate-in fade-in zoom-in-95 duration-200">
@@ -135,44 +194,65 @@ export default function PhotoPickerModal({ onClose, onSelect, onMultiSelect, mul
           </div>
         </div>
 
-        {/* Tag Filter Bar */}
-        {!loading && activeTags.length > 0 && (
-          <div className="px-8 py-4 border-b border-neutral-100 bg-neutral-50/50 shrink-0">
-            <div className="flex items-center gap-3 flex-wrap">
-              <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-neutral-400 shrink-0">Filter</span>
-              {visibleTags.map(tag => (
+        {/* Tag Filter Bar (Categorized) */}
+        {!loading && categorizedTags.length > 0 && (
+          <div className="px-8 py-3.5 border-b border-neutral-100 bg-neutral-50/70 shrink-0 space-y-2.5 max-h-48 overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-neutral-400">Filters</span>
+                <span className="text-[10px] text-neutral-400">(Any within a category, combined across categories)</span>
+              </div>
+              <div className="flex items-center gap-3">
+                {selectedTags.length > 0 && (
+                  <button
+                    onClick={() => setSelectedTags([])}
+                    className="text-xs font-medium text-rose-600 hover:text-rose-700 transition"
+                  >
+                    ✕ Clear ({selectedTags.length})
+                  </button>
+                )}
                 <button
-                  key={tag}
-                  onClick={() => toggleTag(tag)}
-                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-all ${
-                    selectedTags.includes(tag)
-                      ? 'border-neutral-900 bg-neutral-900 text-white shadow-sm'
-                      : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-400 hover:bg-neutral-50'
-                  }`}
-                >
-                  {tag}
-                  <span className={`ml-1.5 text-[10px] ${selectedTags.includes(tag) ? 'text-white/60' : 'text-neutral-400'}`}>
-                    {tagCounts[tag] || 0}
-                  </span>
-                </button>
-              ))}
-              {hasMoreTags && (
-                <button
-                  onClick={() => setShowAllTags(prev => !prev)}
+                  onClick={() => setFiltersExpanded(v => !v)}
                   className="text-xs text-neutral-500 hover:text-neutral-800 underline transition"
                 >
-                  {showAllTags ? 'Show less' : `+${activeTags.length - VISIBLE_TAG_COUNT} more`}
+                  {filtersExpanded ? 'Hide filters' : 'Show filters'}
                 </button>
-              )}
-              {selectedTags.length > 0 && (
-                <button
-                  onClick={() => { setSelectedTags([]); setSelected(new Set()) }}
-                  className="text-xs text-neutral-500 hover:text-neutral-800 transition ml-1"
-                >
-                  ✕ Clear
-                </button>
-              )}
+              </div>
             </div>
+            {filtersExpanded && (
+              <div className="space-y-2">
+                {categorizedTags.map(({ category, tags }) => (
+                  <div key={category} className="flex items-start gap-2.5 flex-wrap">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 w-16 pt-1.5 shrink-0">{category}</span>
+                    <div className="flex items-center gap-1.5 flex-wrap flex-1">
+                      {tags.map(tag => {
+                        const isPicked = selectedTags.includes(tag)
+                        const count = liveTagCounts[tag] ?? 0
+                        return (
+                          <button
+                            key={tag}
+                            onClick={() => toggleTag(tag)}
+                            disabled={!isPicked && count === 0}
+                            className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-all ${
+                              isPicked
+                                ? 'border-neutral-900 bg-neutral-900 text-white shadow-sm'
+                                : count === 0
+                                  ? 'border-neutral-200 bg-neutral-100 text-neutral-300 cursor-not-allowed'
+                                  : 'border-neutral-200 bg-white text-neutral-600 hover:border-neutral-400 hover:bg-neutral-50'
+                            }`}
+                          >
+                            {tag}
+                            <span className={`ml-1 text-[10px] ${isPicked ? 'text-white/60' : count === 0 ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                              {count}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -183,6 +263,11 @@ export default function PhotoPickerModal({ onClose, onSelect, onMultiSelect, mul
                 <div className="w-8 h-8 border-4 border-neutral-200 border-t-neutral-800 rounded-full animate-spin mb-4" />
                 <span className="text-sm font-semibold tracking-wider uppercase">Loading Gallery...</span>
              </div>
+          ) : loadError ? (
+             <div className="h-full flex flex-col items-center justify-center text-rose-500">
+                <span className="text-3xl mb-3">⚠️</span>
+                <span className="text-sm font-semibold">{loadError}</span>
+             </div>
           ) : currentMedia.length === 0 ? (
              <div className="h-full flex flex-col items-center justify-center text-neutral-400">
                 <span className="text-4xl mb-3">{activeTab === 'photos' ? '🖼️' : '🎬'}</span>
@@ -191,26 +276,27 @@ export default function PhotoPickerModal({ onClose, onSelect, onMultiSelect, mul
                 </span>
                 {selectedTags.length > 0 && (
                   <button
-                    onClick={() => { setSelectedTags([]); setSelected(new Set()) }}
+                    onClick={() => setSelectedTags([])}
                     className="mt-3 text-xs text-neutral-500 underline hover:text-neutral-800 transition"
                   >
                     Clear filters
                   </button>
                 )}
                 {selectedTags.length === 0 && (
-                  <span className="text-xs mt-1">Upload exactly what you need from the Admin Dashboard first.</span>
+                  <span className="text-xs mt-1">Upload what you need from the Admin Dashboard first.</span>
                 )}
              </div>
           ) : (
              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
                 {currentMedia.map((m, idx) => {
-                   const isSelected = multiSelect && selected.has(idx)
+                   const mediaKey = getMediaKey(m, activeTab)
+                   const isSelected = multiSelect && selected.has(mediaKey)
                    return (
                    <div 
-                      key={idx} 
+                      key={mediaKey || idx} 
                       onClick={() => {
                         if (multiSelect) {
-                          toggleSelect(idx)
+                          toggleSelect(mediaKey)
                         } else {
                           onSelect(m)
                         }

@@ -217,7 +217,9 @@ async function createProjectFromLead(leadId, client) {
      JOIN quote_groups qg ON qg.id = qv.quote_group_id
      WHERE qg.lead_id = $1
        AND qv.status IN ('ACCEPTED', 'ADVANCE_AWAITING')
-     ORDER BY qv.version_number DESC
+     ORDER BY CASE WHEN qv.status = 'ACCEPTED' THEN 0 ELSE 1 END,
+              qv.created_at DESC,
+              qv.version_number DESC
      LIMIT 1`,
     [leadId]
   )

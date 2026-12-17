@@ -76,18 +76,25 @@ const relativeTime = (dateStr: string | null) => {
   return toIST(dateStr, { day: 'numeric', month: 'short' })
 }
 
+function isInactive(p: Proposal) {
+  const s = typeof p.status === 'string' ? p.status.toUpperCase() : ''
+  return s === 'SUPERSEDED' || s === 'REJECTED' || s === 'ADMIN_REJECTED'
+}
+
 function isExpired(p: Proposal) {
-  const s = typeof p.status === 'string' ? p.status : ''
+  const s = typeof p.status === 'string' ? p.status.toUpperCase() : ''
   if (s === 'EXPIRED') return true
   if (p.lead_status === 'Lost' || p.lead_status === 'Rejected') return true
-  if (p.expires_at && new Date(p.expires_at) < new Date() && s !== 'ACCEPTED' && s !== 'ADVANCE_AWAITING') return true
-  return false
+  if (s === 'ACCEPTED' || s === 'ADVANCE_AWAITING' || isInactive(p)) return false
+  const exp = toDate(p.expires_at)
+  return Boolean(exp && exp < new Date())
 }
 
 function getStatus(p: Proposal) {
-  const s = typeof p.status === 'string' ? p.status : ''
+  const s = typeof p.status === 'string' ? p.status.toUpperCase() : ''
   if (s === 'ACCEPTED') return { label: 'Accepted', dot: 'bg-emerald-400', color: 'text-emerald-600', bg: 'bg-emerald-50', border: 'border-emerald-200' }
   if (s === 'ADVANCE_AWAITING') return { label: 'Awaiting Advance', dot: 'bg-indigo-400', color: 'text-indigo-600', bg: 'bg-indigo-50', border: 'border-indigo-200' }
+  if (s === 'SUPERSEDED') return { label: 'Superseded', dot: 'bg-neutral-400', color: 'text-neutral-500', bg: 'bg-neutral-100', border: 'border-neutral-200' }
   if (s === 'REJECTED' || s === 'ADMIN_REJECTED') return { label: 'Rejected', dot: 'bg-rose-400', color: 'text-rose-600', bg: 'bg-rose-50', border: 'border-rose-200' }
   if (isExpired(p)) return { label: 'Expired', dot: 'bg-rose-400', color: 'text-rose-500', bg: 'bg-rose-50', border: 'border-rose-200' }
   if (p.total_views > 0) return { label: 'Viewed', dot: 'bg-amber-400', color: 'text-amber-600', bg: 'bg-amber-50', border: 'border-amber-200' }
@@ -101,6 +108,7 @@ type QuoteGroupInfo = {
   latestVersion: Proposal
   isGroupExpired: boolean
   isGroupAccepted: boolean
+  isGroupInactive: boolean
   totalViews: number
   neverOpened: boolean
 }
@@ -127,7 +135,8 @@ function buildQuoteGroupInfo(groupId: number, title: string, proposals: Proposal
     proposals,
     latestVersion: latest,
     isGroupExpired: isExpired(latest),
-    isGroupAccepted: proposals.some(p => (typeof p.status === 'string' ? p.status : '') === 'ACCEPTED'),
+    isGroupAccepted: proposals.some(p => (typeof p.status === 'string' ? p.status.toUpperCase() : '') === 'ACCEPTED'),
+    isGroupInactive: isInactive(latest),
     totalViews: views,
     neverOpened: views === 0,
   }
@@ -138,7 +147,7 @@ export default function ProposalsDashboardPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [expandedLead, setExpandedLead] = useState<number | null>(null)
-  const [filter, setFilter] = useState<'all' | 'viewed' | 'accepted' | 'expired' | 'never'>('all')
+  const [filter, setFilter] = useState<'all' | 'accepted' | 'expired' | 'never'>('all')
   const refreshRef = useRef<any>(null)
 
   const loadProposals = async (silent = false) => {
@@ -175,10 +184,10 @@ export default function ProposalsDashboardPage() {
     allQuoteGroups.push(buildQuoteGroupInfo(gid, data.title, data.proposals))
   }
 
-  // Step 2: Stats at the quote group level
-  const totalSent = allQuoteGroups.filter(qg => !qg.isGroupExpired).length
+  // Step 2: Stats at the quote group level (exclude superseded/rejected from active sent & never-opened alerts)
+  const totalSent = allQuoteGroups.filter(qg => !qg.isGroupExpired && !qg.isGroupInactive).length
   const totalAccepted = allQuoteGroups.filter(qg => qg.isGroupAccepted).length
-  const neverOpened = allQuoteGroups.filter(qg => qg.neverOpened && !qg.isGroupExpired).length
+  const neverOpened = allQuoteGroups.filter(qg => qg.neverOpened && !qg.isGroupExpired && !qg.isGroupInactive).length
   const totalExpired = allQuoteGroups.filter(qg => qg.isGroupExpired).length
 
   // Step 3: Group quote groups by lead, filtering based on the active tab
@@ -187,10 +196,10 @@ export default function ProposalsDashboardPage() {
   for (const qg of allQuoteGroups) {
     const p0 = qg.proposals[0]
     // Filter at the quote group level
-    if (filter === 'all' && qg.isGroupExpired) continue       // "Sent" hides expired groups
-    if (filter === 'expired' && !qg.isGroupExpired) continue   // "Expired" only shows expired groups
+    if (filter === 'all' && (qg.isGroupExpired || qg.isGroupInactive)) continue
+    if (filter === 'expired' && !qg.isGroupExpired) continue
     if (filter === 'accepted' && !qg.isGroupAccepted) continue
-    if (filter === 'never' && (!qg.neverOpened || qg.isGroupExpired)) continue
+    if (filter === 'never' && (!qg.neverOpened || qg.isGroupExpired || qg.isGroupInactive)) continue
 
     let g = leadMap.get(p0.lead_id)
     if (!g) {
@@ -210,7 +219,9 @@ export default function ProposalsDashboardPage() {
     g.quoteGroups.push(qg)
     g.totalViews += qg.totalViews
     for (const p of qg.proposals) {
-      if (p.last_viewed_at && (!g.lastViewed || new Date(p.last_viewed_at) > new Date(g.lastViewed))) {
+      const pTime = toDate(p.last_viewed_at)?.getTime() || 0
+      const gTime = toDate(g.lastViewed)?.getTime() || 0
+      if (p.last_viewed_at && (!g.lastViewed || pTime > gTime)) {
         g.lastViewed = p.last_viewed_at
       }
     }

@@ -252,7 +252,7 @@ export default function ProposalDetailPage() {
   const handleQuickExtend = (days: number) => {
     const base = p.expires_at ? new Date(p.expires_at) : new Date()
     const target = new Date(Math.max(Date.now(), base.getTime()) + days * 86400000)
-    const ymd = target.toISOString().slice(0, 10)
+    const ymd = target.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
     handleUpdateExpiry(ymd)
   }
 
@@ -378,8 +378,10 @@ export default function ProposalDetailPage() {
     arr.push(e)
     sessionMap.set(e.session_id, arr)
   }
+  const toTime = (dateStr: string | null | undefined) => toDate(dateStr ?? null)?.getTime() || 0
+
   const sessions = [...sessionMap.entries()].map(([sessionId, evts]) => {
-    evts.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+    evts.sort((a, b) => toTime(a.created_at) - toTime(b.created_at))
     const start = evts[0]
     const end = evts[evts.length - 1]
     const totalDwell = evts.filter(e => e.event_type === 'slide_view').reduce((sum, e) => sum + (e.event_data?.dwellMs || 0), 0)
@@ -392,14 +394,22 @@ export default function ProposalDetailPage() {
     const sessionCtaClicks = evts.filter(e => e.event_type === 'cta_click')
     const sessionDepth = evts.filter(e => e.event_type === 'scroll_depth').reduce((max, e) => Math.max(max, e.event_data?.percent || 0), 0)
     return { sessionId, start: start.created_at, end: end.created_at, totalDwell, slidesViewed, ip: start.ip, type, browser, os, referrer, deviceType, screenSize, ctaClicks: sessionCtaClicks, scrollDepth: sessionDepth, events: evts }
-  }).sort((a, b) => new Date(b.start).getTime() - new Date(a.start).getTime())
+  }).sort((a, b) => toTime(b.start) - toTime(a.start))
 
   // Status
-  const statusStr = typeof p.status === 'string' ? p.status : ''
-  const isExpired = p.expires_at && new Date(p.expires_at) < new Date() && statusStr !== 'ACCEPTED' && statusStr !== 'ADVANCE_AWAITING'
+  const statusStr = typeof p.status === 'string' ? p.status.toUpperCase() : ''
+  const expDate = toDate(p.expires_at ?? null)
+  const isExpired =
+    statusStr === 'EXPIRED' ||
+    Boolean(
+      expDate &&
+        expDate < new Date() &&
+        !['ACCEPTED', 'ADVANCE_AWAITING', 'SUPERSEDED', 'REJECTED', 'ADMIN_REJECTED'].includes(statusStr)
+    )
   const statusLabel = 
     statusStr === 'ACCEPTED' ? 'Accepted' : 
     statusStr === 'ADVANCE_AWAITING' ? 'Awaiting Advance' :
+    statusStr === 'SUPERSEDED' ? 'Superseded' :
     statusStr === 'REJECTED' || statusStr === 'ADMIN_REJECTED' ? 'Rejected' :
     isExpired ? 'Expired' : 
     views.length > 0 ? 'Viewed' : 
@@ -407,6 +417,7 @@ export default function ProposalDetailPage() {
   const statusColors: Record<string, string> = {
     Accepted: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     'Awaiting Advance': 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    Superseded: 'bg-neutral-100 text-neutral-600 border-neutral-200',
     Rejected: 'bg-rose-50 text-rose-600 border-rose-200',
     Expired: 'bg-rose-50 text-rose-600 border-rose-200',
     Viewed: 'bg-amber-50 text-amber-700 border-amber-200',
@@ -421,11 +432,12 @@ export default function ProposalDetailPage() {
   const pricingReVisits = (slideMap['pricing']?.views || 0) + (slideMap['Pricing']?.views || 0) + (slideMap['Investment']?.views || 0) + (slideMap['investment']?.views || 0)
 
   // Live status
-  const isLive = p.last_viewed_at && (new Date().getTime() - new Date(p.last_viewed_at).getTime() < 120000)
+  const lastViewedMs = toTime(p.last_viewed_at)
+  const isLive = Boolean(lastViewedMs && (Date.now() - lastViewedMs < 120000))
 
   // Quick summary
   const daySpan = views.length > 1
-    ? Math.ceil(Math.abs(new Date(views[0].created_at).getTime() - new Date(views[views.length - 1].created_at).getTime()) / 86400000)
+    ? Math.ceil(Math.abs(toTime(views[0].created_at) - toTime(views[views.length - 1].created_at)) / 86400000)
     : 0
 
   const summaryParts: string[] = []
@@ -465,12 +477,12 @@ export default function ProposalDetailPage() {
   const usedSessions = new Set<string>()
 
   for (const v of views) {
-    const vTime = new Date(v.created_at).getTime()
+    const vTime = toTime(v.created_at)
     // Find closest session from same IP within 1 hour
-    let s = sessions.find(sess => sess.ip === v.ip && !usedSessions.has(sess.sessionId) && Math.abs(new Date(sess.start).getTime() - vTime) < 3600000)
+    let s = sessions.find(sess => sess.ip === v.ip && !usedSessions.has(sess.sessionId) && Math.abs(toTime(sess.start) - vTime) < 3600000)
     // Fallback: match strictly by time (within 5 mins) to handle IPv4 vs IPv6 mismatches
     if (!s) {
-      s = sessions.find(sess => !usedSessions.has(sess.sessionId) && Math.abs(new Date(sess.start).getTime() - vTime) < 300000)
+      s = sessions.find(sess => !usedSessions.has(sess.sessionId) && Math.abs(toTime(sess.start) - vTime) < 300000)
     }
     if (s) usedSessions.add(s.sessionId)
     combinedOpens.push({ id: `view-${v.id}`, view: v, session: s, time: vTime })
@@ -479,7 +491,7 @@ export default function ProposalDetailPage() {
   // Add remaining sessions that didn't match a view
   for (const s of sessions) {
     if (!usedSessions.has(s.sessionId)) {
-      combinedOpens.push({ id: `session-${s.sessionId}`, session: s, time: new Date(s.start).getTime() })
+      combinedOpens.push({ id: `session-${s.sessionId}`, session: s, time: toTime(s.start) })
     }
   }
 
@@ -495,9 +507,11 @@ export default function ProposalDetailPage() {
       </div>
 
       {/* ═══════════════════════ HERO HEADER ═══════════════════════ */}
-      <div className="relative bg-white rounded-[2rem] border border-neutral-200 shadow-sm overflow-hidden">
-        <div className="absolute top-0 right-0 w-[400px] h-[400px] bg-gradient-to-br from-indigo-50/50 via-sky-50/10 to-transparent rounded-full blur-3xl -translate-y-1/2 translate-x-1/3 pointer-events-none" />
-        <div className="absolute bottom-0 left-0 w-[300px] h-[300px] bg-gradient-to-tr from-emerald-50/30 via-teal-50/5 to-transparent rounded-full blur-3xl translate-y-1/3 -translate-x-1/4 pointer-events-none" />
+      <div className="relative z-20 bg-white rounded-[2rem] border border-neutral-200 shadow-sm">
+        <div className="absolute inset-0 rounded-[2rem] overflow-hidden pointer-events-none">
+          <div className="absolute top-0 right-0 w-[400px] h-[400px] bg-gradient-to-br from-indigo-50/50 via-sky-50/10 to-transparent rounded-full blur-3xl -translate-y-1/2 translate-x-1/3" />
+          <div className="absolute bottom-0 left-0 w-[300px] h-[300px] bg-gradient-to-tr from-emerald-50/30 via-teal-50/5 to-transparent rounded-full blur-3xl translate-y-1/3 -translate-x-1/4" />
+        </div>
 
         <div className="relative z-10 p-8 md:p-10">
           <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
@@ -533,6 +547,7 @@ export default function ProposalDetailPage() {
                     <option value="ACCEPTED">Accepted</option>
                     <option value="REJECTED">Rejected</option>
                     <option value="ADMIN_REJECTED">Admin Rejected</option>
+                    <option value="SUPERSEDED">Superseded</option>
                     <option value="EXPIRED">Expired</option>
                   </select>
                 ) : (

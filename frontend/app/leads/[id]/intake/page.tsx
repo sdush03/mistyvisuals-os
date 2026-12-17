@@ -132,6 +132,8 @@ export default function LeadIntakePage() {
   const [contactDuplicateData, setContactDuplicateData] = useState<DuplicateResults | null>(null)
   const [showContactDuplicate, setShowContactDuplicate] = useState(false)
   const [pendingIntakeSave, setPendingIntakeSave] = useState<(() => void) | null>(null)
+  const [brideSameAsLead, setBrideSameAsLead] = useState(false)
+  const [groomSameAsLead, setGroomSameAsLead] = useState(false)
   const instagramInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
 
   const [contactForm, setContactForm] = useState<any>({
@@ -642,6 +644,20 @@ export default function LeadIntakePage() {
           groom_email: leadData.groom_email || '',
           groom_instagram: (leadData.groom_instagram || '').replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/^instagram\.com\/?/i, '').replace(/^@/, ''),
         })
+        const isBrideSame = !!(
+          leadData.name &&
+          leadData.bride_name === leadData.name &&
+          (leadData.bride_phone_primary || '') === (leadData.primary_phone || '') &&
+          (leadData.bride_email || '') === (leadData.email || '')
+        )
+        const isGroomSame = !isBrideSame && !!(
+          leadData.name &&
+          leadData.groom_name === leadData.name &&
+          (leadData.groom_phone_primary || '') === (leadData.primary_phone || '') &&
+          (leadData.groom_email || '') === (leadData.email || '')
+        )
+        setBrideSameAsLead(isBrideSame)
+        setGroomSameAsLead(isGroomSame)
 
         const enrichmentRes = await apiFetch(`/api/leads/${id}/enrichment`)
         const enrichmentData = await enrichmentRes.json()
@@ -815,23 +831,38 @@ export default function LeadIntakePage() {
     setContactWarnings({})
     setSaving(true)
     try {
+      const effectiveContact = { ...contactForm }
+      if (brideSameAsLead) {
+        effectiveContact.bride_name = contactForm.name || ''
+        effectiveContact.bride_phone_primary = contactForm.primary_phone || ''
+        effectiveContact.bride_phone_secondary = contactForm.phone_secondary || ''
+        effectiveContact.bride_email = contactForm.email || ''
+        effectiveContact.bride_instagram = contactForm.instagram || ''
+      } else if (groomSameAsLead) {
+        effectiveContact.groom_name = contactForm.name || ''
+        effectiveContact.groom_phone_primary = contactForm.primary_phone || ''
+        effectiveContact.groom_phone_secondary = contactForm.phone_secondary || ''
+        effectiveContact.groom_email = contactForm.email || ''
+        effectiveContact.groom_instagram = contactForm.instagram || ''
+      }
+
       const emailFields = ['email', 'bride_email', 'groom_email'] as const
       const normalizedEmails: Record<string, string> = {}
       const nextWarnings: Record<string, string> = {}
       const nextErrors: Record<string, string> = {}
-      const needsSourceName = ['Reference', 'Direct Call', 'WhatsApp'].includes(contactForm.source)
+      const needsSourceName = ['Reference', 'Direct Call', 'WhatsApp'].includes(effectiveContact.source)
 
-      if (needsSourceName && !contactForm.source_name?.trim()) {
+      if (needsSourceName && !effectiveContact.source_name?.trim()) {
         nextErrors.source_name = 'Name is required for this source'
       }
-      if (!contactForm.name?.trim()) {
+      if (!effectiveContact.name?.trim()) {
         nextErrors.name = 'Name is required'
       }
-      if (!isValidPhone(contactForm.primary_phone)) {
+      if (!isValidPhone(effectiveContact.primary_phone)) {
         nextErrors.primary_phone = 'Valid phone number required'
       }
       emailFields.forEach(field => {
-        const value = contactForm?.[field]
+        const value = effectiveContact?.[field]
         if (value) {
           const { valid, normalized, warning } = validateEmail(value)
           if (!valid) {
@@ -845,7 +876,7 @@ export default function LeadIntakePage() {
 
       const instagramFields = ['instagram', 'bride_instagram', 'groom_instagram'] as const
       instagramFields.forEach(field => {
-        const value = contactForm?.[field]
+        const value = effectiveContact?.[field]
         if (value && !isValidInstagramUsername(value)) {
           nextErrors[field] = 'Enter a valid Instagram username'
         }
@@ -862,24 +893,24 @@ export default function LeadIntakePage() {
       setContactWarnings(nextWarnings)
 
       const contactPayload = {
-        ...contactForm,
-        name: formatName(contactForm.name || ''),
-        primary_phone: contactForm.primary_phone,
-        phone_secondary: contactForm.phone_secondary || null,
-        email: normalizedEmails.email || contactForm.email || null,
-        instagram: normalizeInstagramInput(contactForm.instagram || ''),
-        source: contactForm.source,
-        source_name: contactForm.source_name || null,
-        bride_name: formatName(contactForm.bride_name || ''),
-        bride_phone_primary: contactForm.bride_phone_primary || null,
-        bride_phone_secondary: contactForm.bride_phone_secondary || null,
-        bride_email: normalizedEmails.bride_email || contactForm.bride_email || null,
-        bride_instagram: normalizeInstagramInput(contactForm.bride_instagram || ''),
-        groom_name: formatName(contactForm.groom_name || ''),
-        groom_phone_primary: contactForm.groom_phone_primary || null,
-        groom_phone_secondary: contactForm.groom_phone_secondary || null,
-        groom_email: normalizedEmails.groom_email || contactForm.groom_email || null,
-        groom_instagram: normalizeInstagramInput(contactForm.groom_instagram || ''),
+        ...effectiveContact,
+        name: formatName(effectiveContact.name || ''),
+        primary_phone: effectiveContact.primary_phone,
+        phone_secondary: effectiveContact.phone_secondary || null,
+        email: normalizedEmails.email || effectiveContact.email || null,
+        instagram: normalizeInstagramInput(effectiveContact.instagram || ''),
+        source: effectiveContact.source,
+        source_name: effectiveContact.source_name || null,
+        bride_name: formatName(effectiveContact.bride_name || ''),
+        bride_phone_primary: effectiveContact.bride_phone_primary || null,
+        bride_phone_secondary: effectiveContact.bride_phone_secondary || null,
+        bride_email: normalizedEmails.bride_email || effectiveContact.bride_email || null,
+        bride_instagram: normalizeInstagramInput(effectiveContact.bride_instagram || ''),
+        groom_name: formatName(effectiveContact.groom_name || ''),
+        groom_phone_primary: effectiveContact.groom_phone_primary || null,
+        groom_phone_secondary: effectiveContact.groom_phone_secondary || null,
+        groom_email: normalizedEmails.groom_email || effectiveContact.groom_email || null,
+        groom_instagram: normalizeInstagramInput(effectiveContact.groom_instagram || ''),
       }
 
       const performSave = async () => {
@@ -1070,7 +1101,55 @@ export default function LeadIntakePage() {
 
   const forceIntake = searchParams.get('force_intake') === '1'
 
+  const toggleSameAsLead = (side: 'bride' | 'groom', checked: boolean) => {
+    const prefix = side
+    const otherSide = side === 'bride' ? 'groom' : 'bride'
+    const otherWasSame = side === 'bride' ? groomSameAsLead : brideSameAsLead
+    if (side === 'bride') {
+      setBrideSameAsLead(checked)
+      if (checked) setGroomSameAsLead(false)
+    } else {
+      setGroomSameAsLead(checked)
+      if (checked) setBrideSameAsLead(false)
+    }
+    setContactForm((f: any) => {
+      const next = { ...f }
+      if (checked) {
+        next[`${prefix}_name`] = f.name || ''
+        next[`${prefix}_phone_primary`] = f.primary_phone || ''
+        next[`${prefix}_phone_secondary`] = f.phone_secondary || ''
+        next[`${prefix}_email`] = f.email || ''
+        next[`${prefix}_instagram`] = f.instagram || ''
+        if (otherWasSame) {
+          next[`${otherSide}_name`] = ''
+          next[`${otherSide}_phone_primary`] = ''
+          next[`${otherSide}_phone_secondary`] = ''
+          next[`${otherSide}_email`] = ''
+          next[`${otherSide}_instagram`] = ''
+        }
+      } else {
+        next[`${prefix}_name`] = ''
+        next[`${prefix}_phone_primary`] = ''
+        next[`${prefix}_phone_secondary`] = ''
+        next[`${prefix}_email`] = ''
+        next[`${prefix}_instagram`] = ''
+      }
+      return next
+    })
+  }
+
   const renderContactCard = (title: string, fields: Record<string, string>) => {
+    const side: 'bride' | 'groom' | null = title === 'Bride' ? 'bride' : title === 'Groom' ? 'groom' : null
+    const isSameAsLead = side === 'bride' ? brideSameAsLead : side === 'groom' ? groomSameAsLead : false
+    const leadKeyFor = (key: string) => {
+      if (!side) return key
+      if (key === `${side}_name`) return 'name'
+      if (key === `${side}_phone_primary`) return 'primary_phone'
+      if (key === `${side}_phone_secondary`) return 'phone_secondary'
+      if (key === `${side}_email`) return 'email'
+      if (key === `${side}_instagram`) return 'instagram'
+      return key
+    }
     const isRequiredField = (key: string) => title === 'Lead' && (key === 'name' || key === 'primary_phone')
 
     const formatLabel = (label: string) =>
@@ -1119,10 +1198,23 @@ export default function LeadIntakePage() {
 
     return (
       <div className={`${softCardClass} p-4 space-y-3`}>
-        <div className="font-medium">{title}</div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="font-medium">{title}</div>
+          {side && (
+            <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={isSameAsLead}
+                onChange={e => toggleSameAsLead(side, e.target.checked)}
+                className="rounded border-neutral-300 text-neutral-900 focus:ring-neutral-500 h-3.5 w-3.5"
+              />
+              <span>Same as Lead</span>
+            </label>
+          )}
+        </div>
 
         {Object.entries(fields).map(([label, key]) => {
-          const value = contactForm?.[key]
+          const value = isSameAsLead ? contactForm?.[leadKeyFor(key)] : contactForm?.[key]
           const fieldError = contactErrors?.[key]
           const warning = contactWarnings?.[key]
           const isInstagram = key.includes('instagram')
@@ -1194,7 +1286,9 @@ export default function LeadIntakePage() {
 
           if (isPhone && (key === 'primary_phone' || key.endsWith('phone_primary'))) {
             const secondaryKey = secondaryPhoneKeyFor(key)
-            const secondaryValue = secondaryKey ? contactForm?.[secondaryKey] : ''
+            const secondaryValue = secondaryKey
+              ? (isSameAsLead ? contactForm?.[leadKeyFor(secondaryKey)] : contactForm?.[secondaryKey])
+              : ''
             const secondaryError = secondaryKey ? contactErrors?.[secondaryKey] : null
             const primaryDupCount = getDuplicateCount(key, value)
             const secondaryDupCount = secondaryKey ? getDuplicateCount(secondaryKey, secondaryValue) : 0
@@ -1206,6 +1300,7 @@ export default function LeadIntakePage() {
                 </div>
                 <PhoneField
                   value={value || ''}
+                  disabled={isSameAsLead}
                   onChange={(v: string | null) => {
                     setContactForm({ ...contactForm, [key]: v })
                     if (contactErrors[key]) {
@@ -1222,6 +1317,7 @@ export default function LeadIntakePage() {
                 {secondaryKey && (
                   <PhoneField
                     value={secondaryValue || ''}
+                    disabled={isSameAsLead}
                     onChange={(v: string | null) => {
                       setContactForm({ ...contactForm, [secondaryKey]: v })
                       if (secondaryError) {
@@ -1266,17 +1362,18 @@ export default function LeadIntakePage() {
                 {formatLabel(label)}{isRequiredField(key) ? ' *' : ''}
               </div>
               {isInstagram ? (
-                <div className="flex items-center rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-sm">
+                <div className={`flex items-center rounded-lg border border-[var(--border)] px-3 py-2 text-sm ${isSameAsLead ? 'bg-neutral-100 opacity-60 cursor-not-allowed' : 'bg-white'}`}>
                   <span
                     className="text-neutral-400 cursor-text"
                     onMouseDown={e => e.preventDefault()}
-                    onClick={() => focusInstagramInput(key)}
+                    onClick={() => { if (!isSameAsLead) focusInstagramInput(key) }}
                   >
                     instagram.com/
                   </span>
                   <input
                     className="ml-1 flex-1 outline-none bg-transparent placeholder:text-neutral-400"
                     placeholder={placeholderFor(key)}
+                    disabled={isSameAsLead}
                     value={value || ''}
                     ref={el => {
                       instagramInputRefs.current[key] = el
@@ -1304,8 +1401,9 @@ export default function LeadIntakePage() {
                 </div>
               ) : (
                 <input
-                  className={`${withError(inputClass, !!fieldError)} ${fieldError && contactShake ? 'shake' : ''} placeholder:text-neutral-400`}
+                  className={`${withError(inputClass, !!fieldError)} ${fieldError && contactShake ? 'shake' : ''} ${isSameAsLead ? 'bg-neutral-100 opacity-60 cursor-not-allowed' : ''} placeholder:text-neutral-400`}
                   placeholder={placeholderFor(key)}
+                  disabled={isSameAsLead}
                   value={value || ''}
                   autoComplete={isEmail ? 'new-password' : 'off'}
                   onChange={e => {

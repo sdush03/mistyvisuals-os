@@ -32,6 +32,7 @@ fastify.get('/api/videos/file/:filename', async (req, reply) => {
     return reply.code(404).send({ error: 'Not found' })
   }
   
+  reply.header('Cache-Control', 'public, max-age=31536000, immutable')
   const ext = path.extname(filename).toLowerCase()
   if (ext === '.mp4') reply.type('video/mp4')
   else if (ext === '.webm') reply.type('video/webm')

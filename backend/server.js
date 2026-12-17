@@ -199,11 +199,13 @@ const PUBLIC_API_PATHS = new Set([
   '/api/health',
   '/api/version',
   '/api/webhooks/meta',
+  '/api/webhooks/razorpay',
   '/auth/login',
   '/auth/logout',
   '/health',
   '/version',
   '/webhooks/meta',
+  '/webhooks/razorpay',
 ])
 
 // Public website paths (no auth needed)
@@ -219,6 +221,8 @@ const PUBLIC_WEBSITE_PREFIXES = [
 fastify.addHook('onRequest', (req, reply, done) => {
   const url = req.raw?.url || req.url || ''
   if (req.method === 'OPTIONS') return done()
+  const auth = getAuthFromRequest(req)
+  if (auth) req.auth = auth
   const path = url.split('?')[0]
   if (PUBLIC_API_PATHS.has(path)) return done()
   if (PUBLIC_WEBSITE_PREFIXES.some(p => path.startsWith(p))) return done()
@@ -239,8 +243,6 @@ fastify.addHook('onRequest', (req, reply, done) => {
   if (path.endsWith('/events') && (path.startsWith('/api/proposals/') || path.startsWith('/proposals/'))) return done()
   if (path.startsWith('/api/photos/file/') || path.startsWith('/photos/file/')) return done()
   if (path.startsWith('/api/videos/file/') || path.startsWith('/videos/file/')) return done()
-  const auth = getAuthFromRequest(req)
-  if (auth) req.auth = auth
   if (!auth) {
     reply.code(401).send({ error: 'Not authenticated' })
     return

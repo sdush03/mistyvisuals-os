@@ -130,22 +130,30 @@ const QuoteBuilderPage = () => {
   const [error, setError] = useState<string | null>(null)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
   const autosaveTimer = useRef<NodeJS.Timeout | null>(null)
-  const pricingTimer = useRef<NodeJS.Timeout | null>(null)
+  const draftLoadedRef = useRef(false)
+  const lastSavedDraftRef = useRef<string | null>(null)
+  const lastPricingKeyRef = useRef<string | null>(null)
+  const latestDraftRef = useRef(draft)
+  latestDraftRef.current = draft
 
   const apiFetch = (input: RequestInfo, init: RequestInit = {}) =>
     fetch(input, { credentials: 'include', headers: { 'Content-Type': 'application/json' }, ...init })
 
   useEffect(() => {
     let active = true
+    draftLoadedRef.current = false
     apiFetch(`/api/quote-versions/${versionId}`)
       .then((res) => res.json())
       .then((data) => {
         if (!active) return
-        if (data?.draftDataJson && typeof data.draftDataJson === 'object') {
-          setDraft({ ...emptyDraft, ...data.draftDataJson, quoteGroupId: data.quoteGroupId ?? null })
-        } else {
-          setDraft({ ...emptyDraft, quoteGroupId: data.quoteGroupId ?? null })
-        }
+        const loadedDraft =
+          data?.draftDataJson && typeof data.draftDataJson === 'object'
+            ? { ...emptyDraft, ...data.draftDataJson, quoteGroupId: data.quoteGroupId ?? null }
+            : { ...emptyDraft, quoteGroupId: data.quoteGroupId ?? null }
+        lastSavedDraftRef.current = JSON.stringify(loadedDraft)
+        lastPricingKeyRef.current = JSON.stringify(loadedDraft.pricingItems)
+        draftLoadedRef.current = true
+        setDraft(loadedDraft)
         setPricingSummary({
           calculatedPrice: Number(data?.calculatedPrice || 0),
           targetPrice: Number(data?.targetPrice || 0),
@@ -158,50 +166,81 @@ const QuoteBuilderPage = () => {
     }
   }, [versionId, setDraft, setPricingSummary])
 
-  useEffect(() => {
-    if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
-    autosaveTimer.current = setTimeout(async () => {
-      setSaving(true)
-      try {
-        await apiFetch(`/api/quote-versions/${versionId}/draft`, {
-          method: 'PATCH',
-          body: JSON.stringify({ draftDataJson: draft }),
-        })
-        setLastSavedAt(toISTISOString(new Date()))
-      } catch {
-        setError('Autosave failed. Please retry.')
-      } finally {
-        setSaving(false)
-      }
-    }, 2000)
-
-    return () => {
-      if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
+  const flushDraftAndCalculate = async (draftToSave: QuoteDraft, { forceCalculate = false } = {}) => {
+    if (autosaveTimer.current) {
+      clearTimeout(autosaveTimer.current)
+      autosaveTimer.current = null
     }
-  }, [draft, versionId, setSaving, setLastSavedAt])
+    const serialized = JSON.stringify(draftToSave)
+    const draftRes = await apiFetch(`/api/quote-versions/${versionId}/draft`, {
+      method: 'PATCH',
+      body: JSON.stringify({ draftDataJson: draftToSave }),
+    })
+    if (!draftRes.ok) {
+      const errData = await draftRes.json().catch(() => null)
+      throw new Error(errData?.error || 'Autosave failed. Please retry.')
+    }
+    lastSavedDraftRef.current = serialized
+    setLastSavedAt(toISTISOString(new Date()))
+    setError((prev) => (prev === 'Autosave failed. Please retry.' ? null : prev))
 
-  useEffect(() => {
-    if (pricingTimer.current) clearTimeout(pricingTimer.current)
-    pricingTimer.current = setTimeout(async () => {
-      try {
-        const res = await apiFetch(`/api/quote-versions/${versionId}/calculate`, {
-          method: 'POST',
-        })
-        const data = await res.json()
+    const pricingKey = JSON.stringify(draftToSave.pricingItems)
+    if (forceCalculate || pricingKey !== lastPricingKeyRef.current) {
+      const res = await apiFetch(`/api/quote-versions/${versionId}/calculate`, {
+        method: 'POST',
+      })
+      if (res.ok) {
+        const data = await res.json().catch(() => null)
         setPricingSummary({
           calculatedPrice: Number(data?.calculatedPrice || 0),
           targetPrice: Number(data?.targetPrice || 0),
           minimumPrice: Number(data?.minimumPrice || 0),
         })
-      } catch {
-        // ignore pricing error for now
+        lastPricingKeyRef.current = pricingKey
       }
-    }, 400)
+    }
+  }
+
+  useEffect(() => {
+    if (!draftLoadedRef.current) return
+    if (JSON.stringify(draft) === lastSavedDraftRef.current) return
+    if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
+    autosaveTimer.current = setTimeout(async () => {
+      autosaveTimer.current = null
+      setSaving(true)
+      try {
+        await flushDraftAndCalculate(draft)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Autosave failed. Please retry.')
+      } finally {
+        setSaving(false)
+      }
+    }, 900)
 
     return () => {
-      if (pricingTimer.current) clearTimeout(pricingTimer.current)
+      if (autosaveTimer.current) clearTimeout(autosaveTimer.current)
     }
-  }, [draft.pricingItems, versionId, setPricingSummary])
+  }, [draft, versionId, setSaving, setLastSavedAt, setPricingSummary])
+
+  useEffect(() => {
+    const flushOnLeave = () => {
+      if (!draftLoadedRef.current) return
+      const current = latestDraftRef.current
+      if (JSON.stringify(current) === lastSavedDraftRef.current) return
+      fetch(`/api/quote-versions/${versionId}/draft`, {
+        method: 'PATCH',
+        keepalive: true,
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ draftDataJson: current }),
+      }).catch(() => {})
+    }
+    window.addEventListener('pagehide', flushOnLeave)
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave)
+      flushOnLeave()
+    }
+  }, [versionId])
 
   const handleCreateVersion = async () => {
     if (!draft.quoteGroupId) {
@@ -230,6 +269,7 @@ const QuoteBuilderPage = () => {
   const handleSendProposal = async () => {
     setActionNotice(null)
     try {
+      await flushDraftAndCalculate(draft, { forceCalculate: true })
       const res = await apiFetch(`/api/quote-versions/${versionId}/send`, { method: 'POST' })
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Unable to send proposal')

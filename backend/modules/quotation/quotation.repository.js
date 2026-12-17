@@ -66,7 +66,7 @@ const getQuoteVersionById = (id) =>
       items: true,
       negotiations: true,
       approvals: true,
-      proposalSnapshots: { orderBy: { createdAt: 'desc' }, take: 1, select: { proposalToken: true } },
+      proposalSnapshots: { orderBy: { createdAt: 'desc' }, take: 1, select: { proposalToken: true, expiresAt: true } },
     },
   })
 
@@ -133,17 +133,21 @@ const getTeamRoleById = (id) =>
 const getDeliverableById = (id) =>
   prisma.deliverableCatalog.findUnique({ where: { id: Number(id) } })
 
-const expireOtherVersions = async (groupId, currentVersionId) => {
+const expireOtherVersions = async (groupId, currentVersionId, { expireAdvanceAwaiting = false } = {}) => {
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000)
   const yesterdayString = yesterday.toISOString().slice(0, 10)
   const now = Date.now()
 
-  // 1. Find all other versions in the quote group that are not signed/accepted
+  const excludedStatuses = expireAdvanceAwaiting
+    ? ['ACCEPTED', 'SUPERSEDED']
+    : ['ACCEPTED', 'ADVANCE_AWAITING', 'SUPERSEDED']
+
+  // 1. Find all other versions in the quote group that should be expired
   const otherVersions = await prisma.quoteVersion.findMany({
     where: {
       quoteGroupId: Number(groupId),
       id: { not: Number(currentVersionId) },
-      status: { notIn: ['ACCEPTED', 'ADVANCE_AWAITING'] },
+      status: { notIn: excludedStatuses },
     },
     select: { id: true, draftDataJson: true, status: true },
   })
@@ -206,7 +210,7 @@ const expireOtherVersions = async (groupId, currentVersionId) => {
   }
 }
 
-const expireOtherQuoteGroups = async (leadId, currentQuoteGroupId) => {
+const expireOtherQuoteGroups = async (leadId, currentQuoteGroupId, { expireAdvanceAwaiting = true } = {}) => {
   if (!leadId) return
   const otherGroups = await prisma.quoteGroup.findMany({
     where: {
@@ -217,7 +221,7 @@ const expireOtherQuoteGroups = async (leadId, currentQuoteGroupId) => {
   })
 
   for (const g of otherGroups) {
-    await expireOtherVersions(g.id, 0)
+    await expireOtherVersions(g.id, 0, { expireAdvanceAwaiting })
   }
 }
 
@@ -376,27 +380,27 @@ const createProposalView = (snapshotId, payload) =>
     })
   )
 
-const updateViewDuration = async (viewId, durationSeconds) => {
-  const secs = Math.max(0, Math.min(Number(durationSeconds) || 0, 7200)) // cap at 2h
-  if (!viewId || secs <= 0) return
-  // Update the individual view row
-  await pool.query(
-    'UPDATE proposal_views SET duration_seconds = GREATEST(duration_seconds, $1) WHERE id = $2',
-    [secs, viewId]
+const updateViewDuration = async (viewId, durationSeconds, snapshotId) => {
+  const secs = Math.round(Math.max(0, Math.min(Number(durationSeconds) || 0, 7200))) // cap at 2h
+  const vid = Number(viewId)
+  const sid = Number(snapshotId)
+  if (!Number.isInteger(vid) || vid <= 0 || !Number.isInteger(sid) || sid <= 0 || secs <= 0) return false
+  // Update the individual view row only if it belongs to this snapshot
+  const res = await pool.query(
+    'UPDATE proposal_views SET duration_seconds = GREATEST(COALESCE(duration_seconds, 0), $1) WHERE id = $2 AND proposal_snapshot_id = $3 RETURNING id',
+    [secs, vid, sid]
   )
+  if (!res.rowCount) return false
   // Keep running total on the snapshot up to date
   await pool.query(
     `UPDATE proposal_snapshots
      SET total_time_spent_seconds = (
-       SELECT COALESCE(SUM(duration_seconds), 0) FROM proposal_views WHERE proposal_snapshot_id = (
-         SELECT proposal_snapshot_id FROM proposal_views WHERE id = $1
-       )
+       SELECT COALESCE(SUM(duration_seconds), 0) FROM proposal_views WHERE proposal_snapshot_id = $1
      )
-     WHERE id = (
-       SELECT proposal_snapshot_id FROM proposal_views WHERE id = $1
-     )`,
-    [viewId]
+     WHERE id = $1`,
+    [sid]
   )
+  return true
 }
 
 const isInternalIp = async (ip) => {
@@ -427,7 +431,7 @@ const getUserSignature = async (userId) => {
   // Always return the primary admin (Dushyant Saini) signature for agreements
   try {
     const res = await pool.query(
-      "SELECT name, signature_image, signature_image_dark FROM users WHERE email = 'dushyant@mistyvisuals.com' OR role = 'admin' ORDER BY id LIMIT 1"
+      "SELECT name, signature_image, signature_image_dark FROM users WHERE email = 'dushyant@mistyvisuals.com' OR role = 'admin' ORDER BY CASE WHEN email = 'dushyant@mistyvisuals.com' THEN 0 ELSE 1 END, id LIMIT 1"
     )
     if (!res.rows.length) return null
     return res.rows[0]

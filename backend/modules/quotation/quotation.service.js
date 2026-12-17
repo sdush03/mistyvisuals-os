@@ -27,6 +27,13 @@ const throwHttp = (statusCode, message, code) => {
   throw err
 }
 
+const assertAdminAuth = (auth, message = 'Only administrators can perform this action') => {
+  const roles = Array.isArray(auth?.roles) ? auth.roles : auth?.role ? [auth.role] : []
+  if (!auth || !roles.includes('admin')) {
+    throwHttp(403, message)
+  }
+}
+
 const getEffectivePrice = (version) => {
   const override = toNumber(version.salesOverridePrice)
   if (override !== null && !Number.isNaN(override)) return override
@@ -303,6 +310,27 @@ const syncLeadFromDraft = async (fullVersion, draftData) => {
   }
 }
 
+const getAcceptedQuoteGroupIdForLead = async (leadId) => {
+  if (!leadId) return null
+  const r = await pool.query(
+    `SELECT qg.id
+     FROM quote_versions qv
+     JOIN quote_groups qg ON qg.id = qv.quote_group_id
+     WHERE qg.lead_id = $1 AND qv.status = 'ACCEPTED'
+     ORDER BY qv.id DESC
+     LIMIT 1`,
+    [Number(leadId)]
+  )
+  return r.rows[0]?.id || null
+}
+
+const assertNoOtherAcceptedGroup = async (leadId, currentGroupId = null) => {
+  const acceptedGroupId = await getAcceptedQuoteGroupIdForLead(leadId)
+  if (acceptedGroupId && (!currentGroupId || Number(acceptedGroupId) !== Number(currentGroupId))) {
+    throwHttp(400, 'Another quote group is already accepted for this lead.')
+  }
+}
+
 const assertLatestEditable = (version) => {
   if (!version) throwHttp(404, 'Quote version not found')
   if (!version.isLatest) throwHttp(400, 'Only latest version is editable')
@@ -316,6 +344,7 @@ const assertLatestEditable = (version) => {
 }
 
 const createQuoteGroup = async ({ leadId, title, brideName, groomName }) => {
+  await assertNoOtherAcceptedGroup(leadId)
   const lead = await repo.getLeadBrideGroom(leadId)
   if (!lead) throwHttp(404, 'Lead not found')
 
@@ -353,6 +382,9 @@ const deleteQuoteGroup = async (groupId) => {
 const createQuoteVersion = async (groupId, payload) => {
   const group = await repo.getQuoteGroupById(groupId)
   if (!group) throwHttp(404, 'Quote group not found')
+  if (group.leadId) {
+    await assertNoOtherAcceptedGroup(group.leadId, groupId)
+  }
 
   if (group.leadId) {
     const lead = await repo.getLeadBrideGroom(group.leadId)
@@ -449,6 +481,21 @@ const createQuoteVersion = async (groupId, payload) => {
   const draftDefaults = await buildPricingDefaults(group.leadId)
   draftDataJson = applyDefaultsToDraft(draftDataJson, draftDefaults)
 
+  // New versions must never inherit a prior version's client signature or payment URL
+  if (draftDataJson && typeof draftDataJson === 'object') {
+    const cleanedDraft = { ...draftDataJson }
+    delete cleanedDraft.signatureName
+    delete cleanedDraft.signatureImage
+    delete cleanedDraft.signatureImageDark
+    delete cleanedDraft.agreementTerms
+    delete cleanedDraft.agreementTermsVersion
+    delete cleanedDraft.agreementSignedAt
+    delete cleanedDraft.paymentUrl
+    delete cleanedDraft.paymentLinkAmountPaise
+    delete cleanedDraft.paymentLinkTierId
+    draftDataJson = cleanedDraft
+  }
+
   const newVersion = await repo.createQuoteVersion(groupId, {
     ...payload,
     status,
@@ -484,6 +531,8 @@ const getQuoteVersion = async (versionId) => {
     version.draftDataJson.testimonials = version.draftDataJson.testimonials.filter(t => t && activeIds.has(Number(t.id)))
   }
 
+  version.expiresAt = version.proposalSnapshots?.[0]?.expiresAt ?? null
+
   return version
 }
 
@@ -497,6 +546,7 @@ const deleteQuoteVersion = async (versionId) => {
 const updateQuoteVersion = async (versionId, payload) => {
   const version = await repo.getQuoteVersionById(versionId)
   assertLatestEditable(version)
+  await assertNoOtherAcceptedGroup(version.quoteGroup?.leadId, version.quoteGroupId)
 
   if (payload.salesOverridePrice !== undefined && payload.salesOverridePrice !== null) {
     if (!payload.overrideReason || !String(payload.overrideReason).trim()) {
@@ -505,7 +555,7 @@ const updateQuoteVersion = async (versionId, payload) => {
   }
 
   const result = await repo.updateQuoteVersion(versionId, {
-    status: payload.status ?? version.status,
+    status: version.status,
     salesOverridePrice: payload.salesOverridePrice ?? version.salesOverridePrice,
     overrideReason: payload.overrideReason ?? version.overrideReason,
     targetPrice: payload.targetPrice ?? version.targetPrice,
@@ -525,6 +575,7 @@ const updateQuoteVersion = async (versionId, payload) => {
 const updateDraft = async (versionId, draftDataJson) => {
   const version = await repo.getQuoteVersionById(versionId)
   assertLatestEditable(version)
+  await assertNoOtherAcceptedGroup(version.quoteGroup?.leadId, version.quoteGroupId)
   
   await syncLeadFromDraft(version, draftDataJson)
   
@@ -798,6 +849,7 @@ const submitForApproval = async (versionId, note, auth) => {
   
   let version = await repo.getQuoteVersionById(versionId)
   assertLatestEditable(version)
+  await assertNoOtherAcceptedGroup(version.quoteGroup?.leadId, version.quoteGroupId)
 
   const currentDraft = version.draftDataJson || {}
   const currentHash = computeApprovalHash(currentDraft)
@@ -816,41 +868,30 @@ const submitForApproval = async (versionId, note, auth) => {
   const proposerName = await repo.getNotificationUserName(auth?.sub)
 
   if (meetsAutoApprove) {
-    setTimeout(async () => {
-      try {
-        const current = await repo.getQuoteVersionById(versionId)
-        if (current && current.status === QuoteStatus.PENDING_APPROVAL && current.draftDataJson?.approvalHash === currentHash) {
-          
-          const approvedDraft = current.draftDataJson || {}
-          approvedDraft.approvedStatus = QuoteStatus.APPROVED
-          
-          // Attach auto-approver (sales) signature
-          const sig = await repo.getUserSignature(auth?.sub)
-          if (sig) {
-            approvedDraft.adminSignatureName = sig.name
-            if (sig.signature_image) approvedDraft.adminSignatureImage = sig.signature_image
-            if (sig.signature_image_dark) approvedDraft.adminSignatureImageDark = sig.signature_image_dark
-          }
+    const approvedDraft = { ...(version.draftDataJson || {}) }
+    approvedDraft.approvedStatus = QuoteStatus.APPROVED
 
-          await repo.updateDraft(versionId, approvedDraft)
-          
-          const title = current.quoteGroup?.title || 'Quote'
-          const clientName = getProposalClientName(current.draftDataJson, current.quoteGroup)
-          await repo.updateQuoteVersion(versionId, { status: QuoteStatus.APPROVED })
-          await repo.createApproval(versionId, { note: 'Auto-approved by system (all tiers within 10% tolerance)' })
-          await repo.createNotification({
-            ...(await getAssignedUserTarget(current.quoteGroup?.leadId)),
-            title: 'Quote Auto-Approved ⚡',
-            message: `Proposal for ${clientName} (${title}) was automatically approved.`,
-            category: 'PROPOSAL',
-            type: 'SUCCESS',
-            linkUrl: current.quoteGroup?.leadId ? `/leads/${current.quoteGroup.leadId}/quotes/${versionId}` : undefined
-          })
-        }
-      } catch (err) {
-        console.error('Auto-approval error:', err)
-      }
-    }, 10000)
+    const sig = await repo.getUserSignature(auth?.sub)
+    if (sig) {
+      approvedDraft.adminSignatureName = sig.name
+      if (sig.signature_image) approvedDraft.adminSignatureImage = sig.signature_image
+      if (sig.signature_image_dark) approvedDraft.adminSignatureImageDark = sig.signature_image_dark
+    }
+
+    await repo.updateDraft(versionId, approvedDraft)
+
+    const title = version.quoteGroup?.title || 'Quote'
+    const clientName = getProposalClientName(approvedDraft, version.quoteGroup)
+    version = await repo.updateQuoteVersion(versionId, { status: QuoteStatus.APPROVED })
+    await repo.createApproval(versionId, { note: 'Auto-approved by system (all tiers within 10% tolerance)' })
+    await repo.createNotification({
+      ...(await getAssignedUserTarget(leadId)),
+      title: 'Quote Auto-Approved ⚡',
+      message: `Proposal for ${clientName} (${title}) was automatically approved.`,
+      category: 'PROPOSAL',
+      type: 'SUCCESS',
+      linkUrl: leadId ? `/leads/${leadId}/quotes/${versionId}` : undefined
+    })
   } else {
     const flagged = details.filter(d => d.pct > 10)
     const reasonText = flagged.length > 0
@@ -873,15 +914,17 @@ const submitForApproval = async (versionId, note, auth) => {
 }
 
 const approveVersion = async (versionId, payload, auth) => {
+  assertAdminAuth(auth, 'Only administrators can approve quotes')
   const version = await repo.getQuoteVersionById(versionId)
   if (!version) throwHttp(404, 'Quote version not found')
+  await assertNoOtherAcceptedGroup(version.quoteGroup?.leadId, version.quoteGroupId)
   
   const currentDraft = version.draftDataJson || {}
   currentDraft.approvalHash = computeApprovalHash(currentDraft)
   currentDraft.approvedStatus = QuoteStatus.APPROVED
 
-  // Attach manual approver signature
-  const approverId = auth?.sub || payload.approvedBy
+  // Attach manual approver signature using authenticated admin ID only
+  const approverId = auth.sub
   const sig = await repo.getUserSignature(approverId)
   if (sig) {
     currentDraft.adminSignatureName = sig.name
@@ -892,11 +935,11 @@ const approveVersion = async (versionId, payload, auth) => {
   await repo.updateDraft(versionId, currentDraft)
 
   const updated = await repo.updateQuoteVersion(versionId, { status: QuoteStatus.APPROVED })
-  const approverName = await repo.getNotificationUserName(auth?.sub || payload.approvedBy)
+  const approverName = await repo.getNotificationUserName(approverId)
   const clientName = getProposalClientName(version.draftDataJson, version.quoteGroup)
   
   await repo.createApproval(versionId, {
-    approvedBy: auth?.sub || payload.approvedBy,
+    approvedBy: approverId,
     note: payload.note,
     approvedAt: new Date(),
   })
@@ -914,18 +957,20 @@ const approveVersion = async (versionId, payload, auth) => {
 }
 
 const rejectVersion = async (versionId, payload, auth) => {
+  assertAdminAuth(auth, 'Only administrators can reject quotes')
   const version = await repo.getQuoteVersionById(versionId)
   if (!version) throwHttp(404, 'Quote version not found')
   const updated = await repo.updateQuoteVersion(versionId, { status: QuoteStatus.ADMIN_REJECTED })
   
-  const rejectorName = await repo.getNotificationUserName(auth?.sub || payload.rejectedBy)
+  const rejectorId = auth.sub
+  const rejectorName = await repo.getNotificationUserName(rejectorId)
   const clientName = getProposalClientName(version.draftDataJson, version.quoteGroup)
 
   if (payload.note) {
     await repo.createNegotiation(versionId, {
       type: NegotiationType.INTERNAL_NOTE,
       message: payload.note,
-      createdBy: auth?.sub || payload.rejectedBy,
+      createdBy: rejectorId,
     })
   }
   
@@ -945,6 +990,7 @@ const rejectVersion = async (versionId, payload, auth) => {
 const sendQuote = async (versionId, expiresAt, draftDataJson) => {
   const version = await repo.getQuoteVersionById(versionId)
   assertLatestEditable(version)
+  await assertNoOtherAcceptedGroup(version.quoteGroup?.leadId, version.quoteGroupId)
 
   if (draftDataJson && typeof draftDataJson === 'object') {
     await repo.updateQuoteVersion(versionId, { draftDataJson })
@@ -1003,6 +1049,7 @@ const sendQuote = async (versionId, expiresAt, draftDataJson) => {
 const updateQuoteExpiry = async (versionId, { validUntil, expiresAt } = {}) => {
   const version = await repo.getQuoteVersionById(versionId)
   if (!version) throwHttp(404, 'Quote version not found')
+  await assertNoOtherAcceptedGroup(version.quoteGroup?.leadId, version.quoteGroupId)
 
   const { prisma } = require('./prisma')
   // Strict lock: only the latest quote version can have its expiry modified
@@ -1139,6 +1186,19 @@ const ensureProposalAccessible = async (snapshot) => {
     throw err
   }
 
+  // Rule: Once any quote group on this lead is ACCEPTED, all other quote groups become invalid
+  const snapshotLeadId = snapshot.quoteVersion?.quoteGroup?.leadId
+  const snapshotGroupId = snapshot.quoteVersion?.quoteGroupId
+  if (snapshotLeadId && snapshotGroupId) {
+    const acceptedGroupId = await getAcceptedQuoteGroupIdForLead(snapshotLeadId)
+    if (acceptedGroupId && Number(acceptedGroupId) !== Number(snapshotGroupId)) {
+      const err = new Error('This proposal is no longer valid because another quote has been accepted.')
+      err.statusCode = 410
+      err.code = 'PROPOSAL_EXPIRED'
+      throw err
+    }
+  }
+
   // Determine effective expiry: live quoteVersion setting and DB expiresAt take priority over frozen snapshotJson
   let effectiveExpiry = null
   const liveValidUntil = snapshot.quoteVersion?.draftDataJson?.expirySettings?.validUntil
@@ -1201,8 +1261,12 @@ const ensureProposalAccessible = async (snapshot) => {
         linkUrl: `/proposalanalytics/${snapshot.id}`
       })
     }
-    // Only block access if it was actually expired (not signed/accepted)
-    if (snapshot.quoteVersion?.status !== 'ADVANCE_AWAITING' && snapshot.quoteVersion?.status !== QuoteStatus.ACCEPTED) {
+    // Only block access if it was actually expired (not signed/accepted/superseded)
+    if (
+      snapshot.quoteVersion?.status !== 'ADVANCE_AWAITING' &&
+      snapshot.quoteVersion?.status !== QuoteStatus.ACCEPTED &&
+      snapshot.quoteVersion?.status !== 'SUPERSEDED'
+    ) {
       const err = new Error('This proposal link has expired.')
       err.statusCode = 410
       err.code = 'PROPOSAL_EXPIRED'
@@ -1403,16 +1467,161 @@ const trackProposalView = async (token, meta) => {
 }
 
 const Razorpay = require('razorpay')
+const zlib = require('zlib')
+
+const SIGNATURE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/i
+
+const paethPredictor = (a, b, c) => {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  if (pa <= pb && pa <= pc) return a
+  if (pb <= pc) return b
+  return c
+}
+
+const pngHasVisibleInk = (dataUrl) => {
+  const match = String(dataUrl || '').trim().match(SIGNATURE_DATA_URL_RE)
+  if (!match || match[1].toLowerCase() !== 'png') return true
+  const buf = Buffer.from(match[2], 'base64')
+  if (buf.length < 24 || buf.toString('ascii', 1, 4) !== 'PNG') return false
+
+  let pos = 8
+  let width = 0
+  let height = 0
+  let bitDepth = 0
+  let colorType = 0
+  const idats = []
+
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos)
+    const type = buf.toString('ascii', pos + 4, pos + 8)
+    const dataStart = pos + 8
+    const dataEnd = dataStart + len
+    if (dataEnd + 4 > buf.length) break
+    if (type === 'IHDR' && len >= 10) {
+      width = buf.readUInt32BE(dataStart)
+      height = buf.readUInt32BE(dataStart + 4)
+      bitDepth = buf[dataStart + 8]
+      colorType = buf[dataStart + 9]
+    } else if (type === 'IDAT') {
+      idats.push(buf.subarray(dataStart, dataEnd))
+    } else if (type === 'IEND') {
+      break
+    }
+    pos = dataEnd + 4
+  }
+
+  if (!idats.length) return false
+  const raw = zlib.inflateSync(Buffer.concat(idats))
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1
+  if (width <= 0 || height <= 0 || bitDepth !== 8) {
+    let nonZero = 0
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i] !== 0 && ++nonZero >= 500) return true
+    }
+    return false
+  }
+
+  const bpp = channels
+  const rowBytes = width * bpp
+  const stride = 1 + rowBytes
+  if (raw.length < stride * height) return false
+
+  let prevRow = Buffer.alloc(rowBytes)
+  let currRow = Buffer.alloc(rowBytes)
+  let inkPixels = 0
+  let minX = width
+  let maxX = -1
+  let minY = height
+  let maxY = -1
+
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * stride
+    const filter = raw[rowStart]
+    for (let i = 0; i < rowBytes; i++) {
+      const x = raw[rowStart + 1 + i]
+      const a = i >= bpp ? currRow[i - bpp] : 0
+      const b = prevRow[i]
+      const c = i >= bpp ? prevRow[i - bpp] : 0
+      if (filter === 0) currRow[i] = x
+      else if (filter === 1) currRow[i] = (x + a) & 0xff
+      else if (filter === 2) currRow[i] = (x + b) & 0xff
+      else if (filter === 3) currRow[i] = (x + ((a + b) >> 1)) & 0xff
+      else currRow[i] = (x + paethPredictor(a, b, c)) & 0xff
+    }
+
+    for (let x = 0; x < width; x++) {
+      const px = x * bpp
+      const hasInk = (colorType === 6 || colorType === 4)
+        ? currRow[px + bpp - 1] > 10
+        : (currRow[px] > 10 || (bpp > 1 && (currRow[px + 1] > 10 || currRow[px + 2] > 10)))
+      if (hasInk) {
+        inkPixels++
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+
+    const tmp = prevRow
+    prevRow = currRow
+    currRow = tmp
+  }
+
+  const bboxWidth = maxX >= minX ? maxX - minX + 1 : 0
+  const bboxHeight = maxY >= minY ? maxY - minY + 1 : 0
+  return inkPixels >= 600 && bboxWidth >= 80 && (bboxWidth + bboxHeight) >= 130
+}
+
+const validateClientSignature = ({ signatureName, signatureImage, signatureImageDark }) => {
+  if (!signatureName || String(signatureName).trim().length < 2) {
+    throwHttp(400, 'Please enter your full name to sign.')
+  }
+  const hasLight = typeof signatureImage === 'string' && SIGNATURE_DATA_URL_RE.test(signatureImage.trim())
+  const hasDark = typeof signatureImageDark === 'string' && SIGNATURE_DATA_URL_RE.test(signatureImageDark.trim())
+  if (!hasLight && !hasDark) {
+    throwHttp(400, 'Please draw your signature before submitting.')
+  }
+  if (hasLight) {
+    let hasInk = false
+    try {
+      hasInk = pngHasVisibleInk(signatureImage)
+    } catch {
+      throwHttp(400, 'Invalid signature image. Please draw your signature again.')
+    }
+    if (!hasInk) {
+      throwHttp(400, 'Please draw your signature before submitting.')
+    }
+  }
+}
 
 const acceptProposal = async (token, { tierId, signatureName, signatureImage, signatureImageDark } = {}) => {
   const snapshot = await repo.getProposalByToken(token)
   await ensureProposalAccessible(snapshot)
-  
+
   const version = await repo.getQuoteVersionById(snapshot.quoteVersionId)
+  if (!version) throwHttp(404, 'Quote version not found')
+  if (version.status === 'SUPERSEDED') {
+    throwHttp(400, 'This proposal has been superseded by a newer version.')
+  }
+
   const draft = version.draftDataJson || {}
+  const alreadyHasValidSig =
+    ['ACCEPTED', 'ADVANCE_AWAITING'].includes(version.status) &&
+    (draft.signatureImage
+      ? (() => { try { return pngHasVisibleInk(draft.signatureImage) } catch { return false } })()
+      : Boolean(draft.signatureImageDark))
+  if (alreadyHasValidSig) {
+    throwHttp(400, 'This agreement has already been signed.')
+  }
+
+  validateClientSignature({ signatureName, signatureImage, signatureImageDark })
 
   // 1. Save signature data + snapshot agreement terms (legal lock)
-  if (signatureName) draft.signatureName = signatureName
+  draft.signatureName = String(signatureName).trim()
   if (signatureImage) draft.signatureImage = signatureImage
   if (signatureImageDark) draft.signatureImageDark = signatureImageDark
   
@@ -1422,21 +1631,33 @@ const acceptProposal = async (token, { tierId, signatureName, signatureImage, si
   draft.agreementTermsVersion = AGREEMENT_TERMS_VERSION
   draft.agreementSignedAt = new Date().toISOString()
 
-  // 2. Check if it's a revision of an already accepted/paid quote
+  // 2. Check if this booking has already been paid/converted (never treat unpaid SUPERSEDED as paid)
   const { prisma } = require('./prisma')
-  const priorAccepted = await prisma.quoteVersion.findFirst({
+  const leadId = snapshot.quoteVersion?.quoteGroup?.leadId
+  const quoteGroupId = snapshot.quoteVersion?.quoteGroupId
+
+  const priorAcceptedVersion = await prisma.quoteVersion.findFirst({
      where: {
-       quoteGroupId: snapshot.quoteVersion.quoteGroupId,
-       status: { in: ['ACCEPTED', 'SUPERSEDED'] },
+       quoteGroupId,
+       status: 'ACCEPTED',
        versionNumber: { lt: snapshot.quoteVersion.versionNumber }
      }
   })
 
-  // Also check if any prior version was signed (awaiting advance) — still counts as a revision
+  const existingProject = (leadId || quoteGroupId)
+    ? await pool.query(
+        'SELECT id FROM projects WHERE lead_id = $1 OR quote_group_id = $2 LIMIT 1',
+        [leadId ? Number(leadId) : -1, quoteGroupId ? Number(quoteGroupId) : -1]
+      )
+    : { rows: [] }
+
+  const priorAccepted = Boolean(priorAcceptedVersion || existingProject.rows.length > 0)
+
+  // Check if any prior version was signed (awaiting advance or previously superseded) — still counts as a revision
   const priorSigned = !priorAccepted ? await prisma.quoteVersion.findFirst({
      where: {
-       quoteGroupId: snapshot.quoteVersion.quoteGroupId,
-       status: 'ADVANCE_AWAITING',
+       quoteGroupId,
+       status: { in: ['ADVANCE_AWAITING', 'SUPERSEDED'] },
        versionNumber: { lt: snapshot.quoteVersion.versionNumber }
      }
   }) : null
@@ -1446,13 +1667,16 @@ const acceptProposal = async (token, { tierId, signatureName, signatureImage, si
   // 3. (Payment link is now generated on-demand when the client clicks "Continue to Pay Advance")
   const paymentUrl = null
 
-  // 5. Set status: Keep ACCEPTED if already accepted or if revision of paid quote, otherwise ADVANCE_AWAITING
+  // 5. Set status: Keep ACCEPTED only if already ACCEPTED or booking is actually paid/converted; otherwise ADVANCE_AWAITING
   const newStatus = (version.status === QuoteStatus.ACCEPTED || priorAccepted) ? QuoteStatus.ACCEPTED : QuoteStatus.ADVANCE_AWAITING
   const updatePayload = { status: newStatus }
 
+  const effectiveTierId = tierId || draft.selectedTierId || draft.tiers?.[0]?.id
   if (tierId) {
      draft.selectedTierId = tierId
-     const tier = draft.tiers?.find(t => t.id === tierId)
+  }
+  if (effectiveTierId) {
+     const tier = draft.tiers?.find(t => t.id === effectiveTierId)
      if (tier) {
         updatePayload.salesOverridePrice = tier.discountedPrice ?? tier.overridePrice ?? tier.price
         updatePayload.overrideReason = `Client selected ${tier.name} tier`
@@ -1466,7 +1690,7 @@ const acceptProposal = async (token, { tierId, signatureName, signatureImage, si
   if (isRevision) {
      await prisma.quoteVersion.updateMany({
        where: { 
-         quoteGroupId: snapshot.quoteVersion.quoteGroupId,
+         quoteGroupId,
          id: { not: snapshot.quoteVersionId },
          status: { in: ['ACCEPTED', 'ADVANCE_AWAITING'] }
        },
@@ -1475,10 +1699,8 @@ const acceptProposal = async (token, { tierId, signatureName, signatureImage, si
   }
 
   // 7. Update lead status & sync pricing from the accepted/signed quote
-  const leadId = snapshot.quoteVersion?.quoteGroup?.leadId
-  const quoteGroupId = snapshot.quoteVersion?.quoteGroupId
   if (leadId) {
-    if (priorAccepted) {
+    if (newStatus === QuoteStatus.ACCEPTED) {
       // Revision of paid version — already paid, mark as Converted (preserve initial conversion/signed date)
       await pool.query(`UPDATE leads SET status = 'Converted', converted_at = COALESCE(converted_at, awaiting_advance_since, NOW()) WHERE id = $1`, [leadId])
     } else {
@@ -1500,7 +1722,9 @@ const acceptProposal = async (token, { tierId, signatureName, signatureImage, si
 
     // Expire all other quote groups for this lead
     if (quoteGroupId) {
-      await repo.expireOtherQuoteGroups(leadId, quoteGroupId).catch(() => {})
+      await repo.expireOtherQuoteGroups(leadId, quoteGroupId, {
+        expireAdvanceAwaiting: newStatus === QuoteStatus.ACCEPTED,
+      }).catch(() => {})
     }
 
     // Update project reference if already converted
@@ -1536,89 +1760,83 @@ const acceptProposal = async (token, { tierId, signatureName, signatureImage, si
   return { success: true, event: priorAccepted ? 'QUOTE_ACCEPTED' : 'ADVANCE_AWAITING', paymentUrl }
 }
 
-const confirmPayment = async (token, { tierId } = {}) => {
-  const snapshot = await repo.getProposalByToken(token)
-  await ensureProposalAccessible(snapshot)
-  
-  const version = await repo.getQuoteVersionById(snapshot.quoteVersionId)
+async function finalizePaidQuoteConversion({ snapshot, version, tierId, source, overrideReasonPrefix, activityMetadata }) {
   const leadId = snapshot.quoteVersion?.quoteGroup?.leadId || version.quoteGroup?.leadId
   const quoteGroupId = snapshot.quoteVersion?.quoteGroupId || version.quoteGroupId
-
-  const updatePayload = { status: QuoteStatus.ACCEPTED }
-  const draft = version.draftDataJson || {}
-  
-  // Clear paymentUrl from draft since payment is now complete
+  const draft = { ...(version.draftDataJson || {}) }
   delete draft.paymentUrl
-  
+  delete draft.paymentLinkAmountPaise
+  delete draft.paymentLinkTierId
+
+  let salesOverridePrice = toNumber(version.salesOverridePrice)
+  let overrideReason = version.overrideReason ?? null
   if (tierId) {
-     draft.selectedTierId = tierId
-     const tier = draft.tiers?.find((t) => t.id === tierId)
-     if (tier) {
-        updatePayload.salesOverridePrice = tier.discountedPrice ?? tier.overridePrice ?? tier.price
-        updatePayload.overrideReason = `Client selected ${tier.name} tier`
-     }
+    draft.selectedTierId = tierId
+    const tier = draft.tiers?.find((t) => t.id === tierId)
+    if (tier) {
+      salesOverridePrice = toNumber(tier.discountedPrice ?? tier.overridePrice ?? tier.price)
+      overrideReason = `${overrideReasonPrefix} ${tier.name} tier`
+    }
   }
-  
-  updatePayload.draftDataJson = draft
-  await repo.updateQuoteVersion(snapshot.quoteVersionId, updatePayload)
 
   let projectId = null
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
 
-  if (leadId) {
-    // 1. Sync Lead Pricing to the accepted tier (or version-level display price; never calculatedPrice)
-    const pricing = resolveQuotePricing({
-      draftData: draft,
-      salesOverridePrice: updatePayload.salesOverridePrice ?? version.salesOverridePrice,
-      targetPrice: version.targetPrice,
-    })
-    const amountQuoted = pricing.display_price > 0 ? pricing.display_price : null
-    const discountedAmount = pricing.discount_amount > 0 ? pricing.final_price : null
-    if (amountQuoted != null) {
-      await repo.syncLeadPricing(leadId, amountQuoted, discountedAmount).catch(() => {})
-    }
+    await client.query(
+      `UPDATE quote_versions
+       SET status = 'ACCEPTED',
+           sales_override_price = $1,
+           override_reason = $2,
+           draft_data_json = $3
+       WHERE id = $4`,
+      [salesOverridePrice, overrideReason, JSON.stringify(draft), Number(snapshot.quoteVersionId)]
+    )
 
-    // 2. Expire all other quote groups for this lead
     if (quoteGroupId) {
-      await repo.expireOtherQuoteGroups(leadId, quoteGroupId).catch(() => {})
+      await client.query(
+        `UPDATE quote_versions
+         SET status = 'SUPERSEDED'
+         WHERE quote_group_id = $1
+           AND id <> $2
+           AND status IN ('ACCEPTED', 'ADVANCE_AWAITING', 'SENT')`,
+        [Number(quoteGroupId), Number(snapshot.quoteVersionId)]
+      )
     }
 
-    // 3. Mark prior versions in same group as SUPERSEDED
-    if (quoteGroupId) {
-      const { prisma } = require('./prisma')
-      await prisma.quoteVersion.updateMany({
-        where: {
-          quoteGroupId: Number(quoteGroupId),
-          id: { not: Number(snapshot.quoteVersionId) },
-          status: { in: ['ACCEPTED', 'ADVANCE_AWAITING', 'SENT'] }
-        },
-        data: { status: 'SUPERSEDED' }
-      }).catch(() => {})
-    }
+    if (leadId) {
+      await client.query(
+        `UPDATE leads
+         SET status = 'Converted',
+             previous_status = CASE WHEN status <> 'Converted' THEN status ELSE previous_status END,
+             heat = 'Hot',
+             next_followup_date = NULL,
+             converted_at = COALESCE(
+               converted_at,
+               (
+                 SELECT MIN((qv.draft_data_json->>'agreementSignedAt')::timestamp)
+                 FROM quote_versions qv
+                 JOIN quote_groups qg ON qg.id = qv.quote_group_id
+                 WHERE qg.lead_id = $1 AND qv.draft_data_json->>'agreementSignedAt' IS NOT NULL
+               ),
+               NOW()
+             ),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [leadId]
+      )
 
-    // 4. Atomic transaction: Convert lead status to 'Converted' and create Project
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
-
-      await client.query(`
-        UPDATE leads 
-        SET status = 'Converted', 
-            previous_status = CASE WHEN status <> 'Converted' THEN status ELSE previous_status END,
-            heat = 'Hot',
-            next_followup_date = NULL,
-            converted_at = COALESCE(
-              converted_at, 
-              (
-                SELECT MIN((qv.draft_data_json->>'agreementSignedAt')::timestamp)
-                FROM quote_versions qv
-                JOIN quote_groups qg ON qg.id = qv.quote_group_id
-                WHERE qg.lead_id = $1 AND qv.draft_data_json->>'agreementSignedAt' IS NOT NULL
-              ),
-              NOW()
-            ), 
-            updated_at = NOW() 
-        WHERE id = $1
-      `, [leadId])
+      const pricing = resolveQuotePricing({
+        draftData: draft,
+        salesOverridePrice,
+        targetPrice: version.targetPrice,
+      })
+      const amountQuoted = pricing.display_price > 0 ? pricing.display_price : null
+      const discountedAmount = pricing.discount_amount > 0 ? pricing.final_price : null
+      if (amountQuoted != null) {
+        await client.query('UPDATE leads SET amount_quoted = $1, discounted_amount = $2 WHERE id = $3', [amountQuoted, discountedAmount, leadId])
+      }
 
       const { createProjectFromLead } = require('../../utils/createProjectFromLead')
       const projectResult = await createProjectFromLead(leadId, client)
@@ -1626,10 +1844,9 @@ const confirmPayment = async (token, { tierId } = {}) => {
       const invoiceResult = projectResult.invoiceResult
 
       if (!invoiceResult) {
-        // Project already exists — sync revised quote to the existing project
         const { syncProjectFromQuote } = require('../../utils/syncProjectFromQuote')
         await syncProjectFromQuote(snapshot.quoteVersionId, { client })
-      } else if (invoiceResult && invoiceResult.invoiceId && invoiceResult.advanceAmount > 0) {
+      } else if (invoiceResult.invoiceId && invoiceResult.advanceAmount > 0) {
         const { recordAdvancePayment } = require('../../utils/recordAdvancePayment')
         await recordAdvancePayment(client, {
           invoiceId: invoiceResult.invoiceId,
@@ -1637,42 +1854,118 @@ const confirmPayment = async (token, { tierId } = {}) => {
           leadId,
           projectId,
           title: version.quoteGroup?.title || `Lead ${leadId}`,
-          source: 'manual',
+          source,
         })
+      }
+
+      if (quoteGroupId) {
+        await client.query(
+          `UPDATE projects
+           SET quote_group_id = $1, quote_version_id = $2, proposal_snapshot_id = $3
+           WHERE lead_id = $4`,
+          [quoteGroupId, snapshot.quoteVersionId, snapshot.id, leadId]
+        )
       }
 
       await client.query(
         `INSERT INTO lead_activities (lead_id, activity_type, metadata, created_at)
          VALUES ($1, 'status_change', $2, NOW())`,
-        [leadId, JSON.stringify({ to: 'Converted', notes: 'Lead converted via Mark as Paid. Project auto-created.' })]
+        [leadId, JSON.stringify(activityMetadata)]
       )
-
-      await client.query('COMMIT')
-    } catch (txErr) {
-      await client.query('ROLLBACK')
-      console.error('[confirmPayment] Auto project creation failed:', txErr)
-      throw txErr
-    } finally {
-      client.release()
     }
 
-    // 5. Update project reference if already converted
-    await pool.query(
-      `UPDATE projects 
-       SET quote_group_id = $1, quote_version_id = $2, proposal_snapshot_id = $3 
-       WHERE lead_id = $4`,
-      [quoteGroupId, snapshot.quoteVersionId, snapshot.id, leadId]
-    ).catch(() => {})
+    await client.query('COMMIT')
+  } catch (txErr) {
+    await client.query('ROLLBACK')
+    console.error(`[${source}] Payment finalization transaction failed:`, txErr)
+    throw txErr
+  } finally {
+    client.release()
   }
-  
+
+  if (leadId && quoteGroupId) {
+    await repo.expireOtherQuoteGroups(leadId, quoteGroupId).catch(() => {})
+  }
+
   await repo.createNotification({
-    ...(await getAssignedUserTarget(snapshot.quoteVersion?.quoteGroup?.leadId)),
+    ...(await getAssignedUserTarget(leadId)),
     title: 'Advance Paid — Booking Confirmed 🎉',
-    message: `Client paid advance for: ${snapshot.quoteVersion?.quoteGroup?.title || snapshot.snapshotJson?.quoteTitle}. Quote is accepted and project created!`,
+    message: `Client paid advance for: ${snapshot.quoteVersion?.quoteGroup?.title || version.quoteGroup?.title || snapshot.snapshotJson?.quoteTitle}. Quote is accepted and project created!`,
     category: 'PROPOSAL',
     type: 'SUCCESS',
-    isActionRequired: true,
+    isActionRequired: source !== 'razorpay',
     linkUrl: `/proposalanalytics/${snapshot.id}`
+  })
+
+  return projectId
+}
+
+const confirmPayment = async (token, payload = {}, { auth } = {}) => {
+  const { tierId } = payload || {}
+  const roles = Array.isArray(auth?.roles) ? auth.roles : auth?.role ? [auth.role] : []
+  const isAdmin = Boolean(auth && roles.includes('admin'))
+
+  if (!isAdmin) {
+    const {
+      razorpay_payment_id,
+      razorpay_payment_link_id,
+      razorpay_payment_link_reference_id = '',
+      razorpay_payment_link_status,
+      razorpay_signature,
+    } = payload || {}
+
+    if (
+      !razorpay_payment_id ||
+      !razorpay_payment_link_id ||
+      !razorpay_signature ||
+      razorpay_payment_link_status !== 'paid'
+    ) {
+      throwHttp(401, 'Authentication or verified Razorpay payment is required')
+    }
+
+    const secret = process.env.RAZORPAY_KEY_SECRET
+    const keyId = process.env.RAZORPAY_KEY_ID
+    if (!secret || !keyId) {
+      throwHttp(500, 'Payment verification is not configured')
+    }
+
+    const expectedSig = crypto
+      .createHmac('sha256', secret)
+      .update(`${razorpay_payment_link_id}|${razorpay_payment_link_reference_id}|${razorpay_payment_link_status}|${razorpay_payment_id}`)
+      .digest('hex')
+
+    const sigBuf = Buffer.from(String(razorpay_signature), 'utf8')
+    const expBuf = Buffer.from(expectedSig, 'utf8')
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      throwHttp(401, 'Invalid Razorpay payment signature')
+    }
+
+    const rzp = new Razorpay({ key_id: keyId, key_secret: secret })
+    const paymentLink = await rzp.paymentLink.fetch(razorpay_payment_link_id)
+    if (!paymentLink || paymentLink.status !== 'paid' || paymentLink.notes?.token !== token) {
+      throwHttp(401, 'Razorpay payment could not be verified for this proposal')
+    }
+  }
+
+  const snapshot = await repo.getProposalByToken(token)
+  await ensureProposalAccessible(snapshot)
+  
+  const version = await repo.getQuoteVersionById(snapshot.quoteVersionId)
+  if (!version) throwHttp(404, 'Quote version not found')
+  if (version.status === 'SUPERSEDED') {
+    throwHttp(400, 'This proposal has been superseded by a newer version.')
+  }
+  if (version.status === QuoteStatus.ACCEPTED) {
+    return { success: true, alreadyAccepted: true }
+  }
+
+  const projectId = await finalizePaidQuoteConversion({
+    snapshot,
+    version,
+    tierId,
+    source: isAdmin ? 'manual' : 'razorpay',
+    overrideReasonPrefix: 'Client selected',
+    activityMetadata: { to: 'Converted', notes: 'Lead converted via Mark as Paid. Project auto-created.' },
   })
   
   return { success: true, event: 'QUOTE_ACCEPTED_AFTER_PAYMENT', projectId }
@@ -1723,6 +2016,10 @@ const provideFeedback = async (token, { action, reason, screenshotUrl } = {}) =>
   let notifActionRequired = false
 
   if (action === 'decline') {
+    const currentStatus = snapshot.quoteVersion?.status
+    if ([QuoteStatus.ACCEPTED, 'ADVANCE_AWAITING', 'SUPERSEDED'].includes(currentStatus)) {
+      throwHttp(400, 'Signed, paid, or superseded proposals cannot be declined by the client.')
+    }
     await repo.updateQuoteVersion(snapshot.quoteVersionId, { status: 'REJECTED' })
     await repo.createLeadActivity(leadId, 'PROPOSAL_DECLINED', { token, reason, note: `Client declined proposal. Reason: ${reason}` })
     await repo.createLeadNote(leadId, `[PROPOSAL] Client declined proposal. Reason: ${reason}`)
@@ -1784,7 +2081,16 @@ const provideFeedback = async (token, { action, reason, screenshotUrl } = {}) =>
   return { success: true }
 }
 
-const uploadReceipt = async (token, { dataUrl, filename } = {}) => {
+const ALLOWED_RECEIPT_MIMES = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+const MAX_RECEIPT_BYTES = 10 * 1024 * 1024 // 10 MB
+
+const uploadReceipt = async (token, { dataUrl } = {}) => {
   const snapshot = await repo.getProposalByToken(token)
   await ensureProposalAccessible(snapshot)
 
@@ -1797,6 +2103,21 @@ const uploadReceipt = async (token, { dataUrl, filename } = {}) => {
     throwHttp(400, 'Invalid file data.')
   }
 
+  const safeExt = ALLOWED_RECEIPT_MIMES[match[1].toLowerCase()]
+  if (!safeExt) {
+    throwHttp(400, 'Only JPG, PNG, WEBP, or GIF receipt images are allowed.')
+  }
+
+  const base64Data = match[2]
+  if (Math.floor((base64Data.length * 3) / 4) > MAX_RECEIPT_BYTES) {
+    throwHttp(413, 'Receipt image must be 10 MB or smaller.')
+  }
+
+  const buffer = Buffer.from(base64Data, 'base64')
+  if (!buffer.length || buffer.length > MAX_RECEIPT_BYTES) {
+    throwHttp(413, 'Receipt image must be 10 MB or smaller.')
+  }
+
   const fs = require('fs')
   const path = require('path')
   const PHOTO_UPLOAD_DIR = path.join(process.cwd(), 'uploads', 'photos')
@@ -1805,18 +2126,9 @@ const uploadReceipt = async (token, { dataUrl, filename } = {}) => {
     fs.mkdirSync(PHOTO_UPLOAD_DIR, { recursive: true })
   }
 
-  const [, mimeType, base64Data] = match
-  const extFromMime = mimeType === 'image/jpeg' ? '.jpg'
-    : mimeType === 'image/png' ? '.png'
-      : mimeType === 'image/webp' ? '.webp'
-        : mimeType === 'image/gif' ? '.gif'
-          : ''
-  const ext = path.extname(filename || '').toLowerCase()
-  const safeExt = extFromMime || (ext && ext.length <= 8 ? ext : '')
   const randomName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${safeExt}`
   const filePath = path.join(PHOTO_UPLOAD_DIR, randomName)
 
-  const buffer = Buffer.from(base64Data, 'base64')
   await fs.promises.writeFile(filePath, buffer)
 
   const fileUrl = `/api/photos/file/${randomName}`
@@ -1893,7 +2205,9 @@ const handleRazorpayWebhook = async ({ body, rawBody, signature }) => {
   if (!secret) return { success: true, message: 'Webhook secret not configured, skipping.' }
 
   const expectedSignature = crypto.createHmac('sha256', secret).update(rawBody).digest('hex')
-  if (expectedSignature !== signature) {
+  const sigBuf = Buffer.from(String(signature || ''), 'utf8')
+  const expBuf = Buffer.from(expectedSignature, 'utf8')
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
      throwHttp(400, 'Invalid signature')
   }
 
@@ -1904,103 +2218,23 @@ const handleRazorpayWebhook = async ({ body, rawBody, signature }) => {
 
      const { token, tierId } = paymentLink.notes
      if (token) {
-        // Find proposal by token
         const snapshot = await repo.getProposalByToken(token).catch(() => null)
         if (snapshot) {
            const version = await repo.getQuoteVersionById(snapshot.quoteVersionId)
-           if (version.status !== QuoteStatus.ACCEPTED) {
-               // Wrap in transaction for atomic lead conversion + project creation
-               const client = await pool.connect()
-               try {
-                 await client.query('BEGIN')
-
-                 const updatePayload = { status: QuoteStatus.ACCEPTED }
-                 const draft = version.draftDataJson || {}
-                 
-                 // Clear paymentUrl since payment is complete
-                 delete draft.paymentUrl
-                 
-                 if (tierId) {
-                    draft.selectedTierId = tierId
-                    const tier = draft.tiers?.find((t) => t.id === tierId)
-                    if (tier) {
-                       updatePayload.salesOverridePrice = tier.price
-                       updatePayload.overrideReason = `Client selected ${tier.name} tier via Webhook`
-                    }
-                 }
-                 updatePayload.draftDataJson = draft
-                 await repo.updateQuoteVersion(snapshot.quoteVersionId, updatePayload)
-                 
-                 // Update lead status to Converted
-                 const leadId = snapshot.quoteVersion?.quoteGroup?.leadId
-                 const quoteGroupId = snapshot.quoteVersion?.quoteGroupId
-                 if (leadId) {
-                   await client.query(`UPDATE leads SET status = 'Converted', converted_at = COALESCE(converted_at, NOW()), updated_at = NOW() WHERE id = $1`, [leadId])
-
-                   // Sync lead pricing to the accepted tier
-                   const activeTierId = tierId || draft.selectedTierId || draft.tiers?.[0]?.id
-                   const acceptedTier = draft.tiers?.find((t) => t.id === activeTierId) || draft.tiers?.[0] || null
-                   if (acceptedTier) {
-                     const amountQuoted = acceptedTier.overridePrice ?? acceptedTier.price
-                     const discountedAmount = acceptedTier.discountedPrice ?? null
-                     if (amountQuoted != null) {
-                       await client.query('UPDATE leads SET amount_quoted = $1, discounted_amount = $2 WHERE id = $3', [amountQuoted, discountedAmount, leadId])
-                     }
-                   }
-
-                   // Auto-create project from signed proposal snapshot
-                   const { createProjectFromLead } = require('../../utils/createProjectFromLead')
-                   const { invoiceResult } = await createProjectFromLead(leadId, client)
-
-                   if (!invoiceResult) {
-                     // Project already exists — sync revised quote to the existing project
-                     const { syncProjectFromQuote } = require('../../utils/syncProjectFromQuote')
-                     await syncProjectFromQuote(snapshot.quoteVersionId, { client })
-                   } else if (invoiceResult && invoiceResult.invoiceId && invoiceResult.advanceAmount > 0) {
-                     const { recordAdvancePayment } = require('../../utils/recordAdvancePayment');
-                     await recordAdvancePayment(client, {
-                       invoiceId: invoiceResult.invoiceId,
-                       advanceAmount: invoiceResult.advanceAmount,
-                       leadId,
-                       projectId: invoiceResult.projectId || null,
-                       title: version.quoteGroup?.title || `Lead ${leadId}`,
-                       source: 'razorpay',
-                     });
-                   }
-
-                   // Log activity
-                   await client.query(
-                     `INSERT INTO lead_activities (lead_id, activity_type, metadata, created_at)
-                      VALUES ($1, 'status_change', $2, NOW())`,
-                     [leadId, JSON.stringify({ notes: 'Lead converted via Razorpay payment. Project auto-created.', log_type: 'activity' })]
-                   )
-                   console.log(`[razorpay-webhook] Lead ${leadId} converted and project auto-created`)
-                 }
-
-                 await client.query('COMMIT')
-               } catch (txErr) {
-                 await client.query('ROLLBACK')
-                 console.error('[razorpay-webhook] Transaction failed:', txErr)
-                 throw txErr
-               } finally {
-                 client.release()
+           if (version && version.status !== QuoteStatus.ACCEPTED && version.status !== 'SUPERSEDED') {
+               const whLeadId = snapshot.quoteVersion?.quoteGroup?.leadId || version.quoteGroup?.leadId
+               const whGroupId = snapshot.quoteVersion?.quoteGroupId || version.quoteGroupId
+               const acceptedGroupId = await getAcceptedQuoteGroupIdForLead(whLeadId)
+               if (acceptedGroupId && whGroupId && Number(acceptedGroupId) !== Number(whGroupId)) {
+                 return { success: true }
                }
-
-               // Expire all other quote groups for this lead (outside transaction, Prisma-based)
-               if (snapshot.quoteVersion?.quoteGroup?.leadId && snapshot.quoteVersion?.quoteGroupId) {
-                 await repo.expireOtherQuoteGroups(
-                   snapshot.quoteVersion.quoteGroup.leadId,
-                   snapshot.quoteVersion.quoteGroupId
-                 ).catch((e) => console.warn('[razorpay-webhook] expireOtherQuoteGroups failed:', e?.message))
-               }
-                 
-               await repo.createNotification({
-                 ...(await getAssignedUserTarget(version.quoteGroup?.leadId)),
-                 title: 'Advance Paid — Booking Confirmed 🎉',
-                 message: `Client paid via Razorpay for: ${version.quoteGroup?.title}. Lead converted!`,
-                 category: 'PROPOSAL',
-                 type: 'SUCCESS',
-                 linkUrl: `/proposalanalytics/${snapshot.id}`
+               await finalizePaidQuoteConversion({
+                 snapshot,
+                 version,
+                 tierId,
+                 source: 'razorpay',
+                 overrideReasonPrefix: 'Client selected (via Webhook)',
+                 activityMetadata: { notes: 'Lead converted via Razorpay payment. Project auto-created.', log_type: 'activity' },
                })
            }
         }
@@ -2010,18 +2244,22 @@ const handleRazorpayWebhook = async ({ body, rawBody, signature }) => {
   return { success: true }
 }
 
-const applyProjectRevision = async (versionId) => {
-  const version = await repo.getQuoteVersionById(versionId)
+const applyProjectRevision = async (versionId, auth) => {
+  assertAdminAuth(auth, 'Only administrators can apply project revisions directly')
+  const { prisma } = require('./prisma')
+  const idNum = Number(versionId)
+  const version = await repo.getQuoteVersionById(idNum)
   if (!version) throwHttp(404, 'Quote version not found')
+  await assertNoOtherAcceptedGroup(version.quoteGroup?.leadId, version.quoteGroupId)
 
   // Update status of this quote version to ACCEPTED since it is the new active revision
-  await repo.updateQuoteVersion(versionId, { status: 'ACCEPTED' })
+  await repo.updateQuoteVersion(idNum, { status: 'ACCEPTED' })
 
   // Mark all other versions in the same group as SUPERSEDED
   await prisma.quoteVersion.updateMany({
     where: {
-      quoteGroupId: version.quoteGroupId,
-      id: { not: versionId },
+      quoteGroupId: Number(version.quoteGroupId),
+      id: { not: idNum },
       status: { in: ['ACCEPTED', 'ADVANCE_AWAITING'] }
     },
     data: { status: 'SUPERSEDED' }
@@ -2029,15 +2267,15 @@ const applyProjectRevision = async (versionId) => {
 
   // Synchronize the active project with this accepted revision
   const { syncProjectFromQuote } = require('../../utils/syncProjectFromQuote')
-  const syncResult = await syncProjectFromQuote(versionId)
+  const syncResult = await syncProjectFromQuote(idNum)
   return { success: true, ...syncResult }
 }
 
 const updateViewDuration = async (token, viewId, seconds) => {
   const snapshot = await repo.getProposalByToken(token).catch(() => null)
   if (!snapshot) return { success: false }
-  await repo.updateViewDuration(viewId, seconds)
-  return { success: true }
+  const updated = await repo.updateViewDuration(viewId, seconds, snapshot.id)
+  return { success: Boolean(updated) }
 }
 
 module.exports = {
@@ -2091,30 +2329,15 @@ async function generatePaymentLink(token) {
     throw err
   }
 
-  const tierId = draft.selectedTierId || null
-  let baseAmount = 0
-  let isRazorpayEligible = false
+  const tierId = draft.selectedTierId || draft.tiers?.[0]?.id || null
+  const pricing = resolveQuotePricing({
+    draftData: draft,
+    salesOverridePrice: version.salesOverridePrice ?? snapshot.snapshotJson?.salesOverridePrice,
+    targetPrice: version.targetPrice ?? snapshot.snapshotJson?.targetPrice,
+  })
+  const baseAmount = pricing.final_price
 
-  if (tierId && draft.tiers) {
-    const tier = draft.tiers.find(t => t.id === tierId)
-    if (tier) {
-      baseAmount = Number(tier.discountedPrice ?? tier.overridePrice ?? tier.price ?? 0)
-      const name = (tier.name || '').toLowerCase()
-      if (name.includes('essential') || name.includes('signature')) {
-        isRazorpayEligible = true
-      }
-    }
-  } else {
-    const pricing = resolveQuotePricing({
-      draftData: draft,
-      salesOverridePrice: snapshot.salesOverridePrice ?? version.salesOverridePrice,
-      targetPrice: snapshot.targetPrice ?? version.targetPrice,
-    })
-    baseAmount = pricing.final_price
-    isRazorpayEligible = true
-  }
-
-  if (!isRazorpayEligible || baseAmount <= 0) {
+  if (baseAmount <= 0) {
     const err = new Error('This proposal is not eligible for online payment')
     err.statusCode = 400
     throw err
@@ -2128,6 +2351,15 @@ async function generatePaymentLink(token) {
   const advanceFraction = (isNaN(firstMilestone) || firstMilestone <= 0 ? 25 : firstMilestone) / 100
   const advanceBase = Math.round(baseAmount * advanceFraction)
   const afterGst = Math.round(advanceBase * 1.18)
+  const amountInPaise = afterGst * 100
+
+  if (
+    draft.paymentUrl &&
+    draft.paymentLinkAmountPaise === amountInPaise &&
+    (draft.paymentLinkTierId || '') === (tierId || '')
+  ) {
+    return { paymentUrl: draft.paymentUrl }
+  }
 
   const rzp = new Razorpay({
     key_id: process.env.RAZORPAY_KEY_ID || '',
@@ -2138,7 +2370,7 @@ async function generatePaymentLink(token) {
   const coupleNames = draft.hero?.coupleNames || snapshot.quoteVersion?.quoteGroup?.leadId || 'Client'
 
   const link = await rzp.paymentLink.create({
-    amount: afterGst * 100, // in paise
+    amount: amountInPaise, // in paise
     currency: 'INR',
     accept_partial: false,
     description: `${draft.paymentSchedule?.[0]?.label || 'Advance'} for ${snapshot.quoteVersion?.quoteGroup?.title || snapshot.snapshotJson?.quoteTitle}`,
@@ -2152,6 +2384,13 @@ async function generatePaymentLink(token) {
     callback_url: `${fe}/p/${token}?payment=success&tierId=${tierId || ''}`,
     callback_method: 'get'
   })
+
+  await repo.updateDraft(version.id, {
+    ...draft,
+    paymentUrl: link.short_url,
+    paymentLinkAmountPaise: amountInPaise,
+    paymentLinkTierId: tierId || '',
+  }).catch(() => {})
 
   return { paymentUrl: link.short_url }
 }

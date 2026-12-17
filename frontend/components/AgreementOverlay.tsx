@@ -73,6 +73,8 @@ export default function AgreementOverlay({
       setAgreed(false)
       setSignatureName('')
       setHasSignature(false)
+      setSignatureData(null)
+      setSignatureDataDark(null)
       setShowQrInModal(false)
       setCopiedBankDetails(false)
       setScreenshotUrl('')
@@ -120,9 +122,6 @@ export default function AgreementOverlay({
   const advancePercent = Number(firstMilestone.percentage) || 25
   const advanceBase = Math.round(finalPrice * (advancePercent / 100))
   const netBookingFee = Math.round(advanceBase * 1.18) // Base + 18% GST
-  const convenienceFee = Math.round(netBookingFee * 0.02)
-  const gstOnConvenienceFee = Math.round(convenienceFee * 0.18)
-  const razorpayTotal = netBookingFee + convenienceFee + gstOnConvenienceFee
 
   const dateObj = draft.agreementSignedAt ? new Date(draft.agreementSignedAt) : new Date()
   const todayStr = dateObj.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -472,8 +471,13 @@ export default function AgreementOverlay({
                 hasSignature={hasSignature} 
                 onDraw={(drawn, data, darkData) => {
                   setHasSignature(drawn)
-                  if (data) setSignatureData(data)
-                  if (darkData) setSignatureDataDark(darkData)
+                  if (!drawn) {
+                    setSignatureData(null)
+                    setSignatureDataDark(null)
+                    return
+                  }
+                  setSignatureData(data ?? null)
+                  setSignatureDataDark(darkData ?? null)
                 }} 
               />
               <input
@@ -492,7 +496,7 @@ export default function AgreementOverlay({
           <button
             onClick={(e) => { e.stopPropagation(); onAcceptAndPay(signatureName, signatureData || undefined, signatureDataDark || undefined) }}
             onPointerDown={(e) => e.stopPropagation()}
-            disabled={!agreed || signatureName.trim().length < 2 || !hasSignature || accepting}
+            disabled={!agreed || signatureName.trim().length < 2 || !hasSignature || !signatureData || !signatureDataDark || accepting}
             className="w-full rounded-xl py-2.5 text-[13px] font-semibold flex items-center justify-center gap-2 transition-all duration-300 hover:scale-[1.01] active:scale-[0.98] disabled:opacity-25 disabled:pointer-events-none"
             style={{
               background: 'rgba(16,185,129,0.2)',
@@ -548,11 +552,10 @@ export default function AgreementOverlay({
                     <div className="pr-2">
                       <span className="text-[8px] uppercase tracking-widest font-bold text-emerald-400">Instantly Confirmed</span>
                       <h4 className="text-sm font-semibold text-white/90 mt-0.5">Pay Online (Razorpay)</h4>
-                      <p className="text-[10px] text-white/40 leading-relaxed mt-1">UPI, Cards, NetBanking. Includes 2% gateway + GST charges.</p>
+                      <p className="text-[10px] text-white/40 leading-relaxed mt-1">UPI, Cards, NetBanking via Razorpay.</p>
                     </div>
                     <div className="text-right flex-shrink-0">
                       <div className="text-sm font-bold text-white">₹{netBookingFee.toLocaleString('en-IN')}</div>
-                      <span className="text-[9px] text-white/35 block mt-0.5">+ Razorpay Processing Fee</span>
                     </div>
                   </div>
                   <button

@@ -1,5 +1,78 @@
 const { prisma } = require('../modules/quotation/prisma');
 
+const GEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const GEO_CACHE_MAX = 1000
+const geoCache = new Map() // ip -> { value, expiresAt }
+
+const MAX_EVENT_BATCH = 50
+const MAX_EVENT_DATA_BYTES = 4096
+const ALLOWED_PROPOSAL_EVENT_TYPES = new Set([
+  'session_start',
+  'session_end',
+  'slide_view',
+  'tab_blur',
+  'tab_focus',
+  'scroll_depth',
+  'callback_requested',
+  'feedback_submitted',
+  'tier_select',
+  'cta_click',
+  'testimonial_video_play',
+  'testimonial_video_end',
+  'testimonial_video_pause',
+  'testimonial_scroll',
+  'contact_click',
+  'addon_request',
+  'screenshot_attempt',
+])
+
+async function resolveGeoBatch(ips) {
+  const geoMap = {}
+  const now = Date.now()
+  const toLookup = []
+  for (const ip of ips) {
+    if (!ip || ip.startsWith('127.') || ip.startsWith('192.168.') || ip.startsWith('10.') || ip === '::1') continue
+    const cached = geoCache.get(ip)
+    if (cached && cached.expiresAt > now) {
+      if (cached.value) geoMap[ip] = cached.value
+    } else {
+      toLookup.push(ip)
+    }
+  }
+  if (!toLookup.length) return geoMap
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 1500)
+  try {
+    // ip-api.com allows batch of up to 100 IPs, free, no key needed
+    const batch = toLookup.slice(0, 100)
+    const geoRes = await fetch('http://ip-api.com/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(batch.map(ip => ({ query: ip, fields: 'query,city,regionName,country,status' }))),
+      signal: controller.signal,
+    })
+    if (geoRes.ok) {
+      const geoData = await geoRes.json().catch(() => null)
+      if (Array.isArray(geoData)) {
+        for (const g of geoData) {
+          if (g && g.query && g.status === 'success') {
+            const entry = { city: g.city, region: g.regionName, country: g.country }
+            geoMap[g.query] = entry
+            if (geoCache.size >= GEO_CACHE_MAX) geoCache.delete(geoCache.keys().next().value)
+            geoCache.set(g.query, { value: entry, expiresAt: now + GEO_CACHE_TTL_MS })
+          }
+        }
+      }
+    }
+  } catch {
+    // Best-effort geo lookup — fail open on timeout or network error
+  } finally {
+    clearTimeout(timer)
+  }
+  return geoMap
+}
+
 module.exports = async function(api, opts) {
   const {
     requireAuth,
@@ -92,16 +165,46 @@ module.exports = async function(api, opts) {
     const device = req.headers['user-agent'] || null
     const referrer = req.headers['referer'] || req.headers['referrer'] || null
     const body = req.body || {}
-    const events = Array.isArray(body.events) ? body.events : [body]
-    for (const evt of events) {
-      await pool.query(
-        `INSERT INTO proposal_events (proposal_snapshot_id, session_id, event_type, event_data, ip, device, referrer)
-         SELECT $1, $2, $3, $4, $5, $6, $7
-         WHERE NOT EXISTS (SELECT 1 FROM known_internal_ips WHERE split_part(ip, ',', 1) = split_part($5, ',', 1))
-         AND NOT EXISTS (SELECT 1 FROM admin_audit_log WHERE split_part(ip, ',', 1) = split_part($5, ',', 1) LIMIT 1)`,
-        [snapshotId, evt.sessionId || 'unknown', evt.type || 'unknown', JSON.stringify(evt.data || {}), ip, device, referrer]
-      )
+    const rawEvents = Array.isArray(body.events) ? body.events : [body]
+    if (rawEvents.length > MAX_EVENT_BATCH) {
+      return reply.code(400).send({ error: `Too many events in batch (max ${MAX_EVENT_BATCH})` })
     }
+
+    const sessionIds = []
+    const eventTypes = []
+    const eventDataJson = []
+    for (const evt of rawEvents) {
+      if (!evt || typeof evt !== 'object') continue
+      const type = typeof evt.type === 'string' ? evt.type.trim() : ''
+      if (!ALLOWED_PROPOSAL_EVENT_TYPES.has(type)) continue
+      const dataObj = evt.data && typeof evt.data === 'object' && !Array.isArray(evt.data) ? evt.data : {}
+      const serializedData = JSON.stringify(dataObj)
+      if (serializedData.length > MAX_EVENT_DATA_BYTES) continue
+      const sid = typeof evt.sessionId === 'string' && evt.sessionId.trim() ? evt.sessionId.trim().slice(0, 128) : 'unknown'
+      sessionIds.push(sid)
+      eventTypes.push(type)
+      eventDataJson.push(serializedData)
+    }
+
+    if (eventTypes.length === 0) return { ok: true }
+
+    if (ip) {
+      const { rows: internalRows } = await pool.query(
+        `SELECT 1 FROM known_internal_ips WHERE split_part(ip, ',', 1) = split_part($1, ',', 1)
+         UNION ALL
+         SELECT 1 FROM admin_audit_log WHERE split_part(ip, ',', 1) = split_part($1, ',', 1)
+         LIMIT 1`,
+        [ip]
+      )
+      if (internalRows.length > 0) return { ok: true }
+    }
+
+    await pool.query(
+      `INSERT INTO proposal_events (proposal_snapshot_id, session_id, event_type, event_data, ip, device, referrer)
+       SELECT $1, t.session_id, t.event_type, t.event_data, $5, $6, $7
+       FROM UNNEST($2::text[], $3::text[], $4::jsonb[]) AS t(session_id, event_type, event_data)`,
+      [snapshotId, sessionIds, eventTypes, eventDataJson, ip, device, referrer]
+    )
     return { ok: true }
   })
 
@@ -214,28 +317,9 @@ module.exports = async function(api, opts) {
     const uniqueSessions = sessions.size
     const pricingDwell = (slideMap['pricing']?.totalDwellMs || 0) + (slideMap['Pricing']?.totalDwellMs || 0)
 
-    // GeoIP: resolve unique IPs to cities (best-effort, non-blocking)
+    // GeoIP: resolve unique IPs to cities (cached, 1.5s timeout, fail-open)
     const uniqueIPs = [...new Set(views.map(v => v.ip).filter(Boolean))]
-    const geoMap = {}
-    try {
-      // ip-api.com allows batch of up to 100 IPs, free, no key needed
-      const publicIPs = uniqueIPs.filter(ip => ip && !ip.startsWith('127.') && !ip.startsWith('192.168.') && !ip.startsWith('10.') && ip !== '::1')
-      if (publicIPs.length > 0 && publicIPs.length <= 100) {
-        const geoRes = await fetch('http://ip-api.com/batch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(publicIPs.map(ip => ({ query: ip, fields: 'query,city,regionName,country,status' }))),
-        })
-        if (geoRes.ok) {
-          const geoData = await geoRes.json()
-          for (const g of geoData) {
-            if (g.status === 'success') {
-              geoMap[g.query] = { city: g.city, region: g.regionName, country: g.country }
-            }
-          }
-        }
-      }
-    } catch {}
+    const geoMap = await resolveGeoBatch(uniqueIPs)
 
     // Forwarded link detection: unique IP+device combinations
     const viewFingerprints = new Set()
@@ -292,12 +376,26 @@ module.exports = async function(api, opts) {
       await client.query('BEGIN')
       await client.query('UPDATE quote_versions SET status = $1 WHERE id = $2', [status, proposal.quote_version_id])
       
-      // If setting status to ACCEPTED, write a lead activity log, supersede older versions, sync pricing, and expire other quote groups
+      // If setting status to ACCEPTED, prevent multiple accepted quote groups per lead, supersede older versions, sync pricing, and expire other quote groups
       if (status === 'ACCEPTED') {
         const qvRes = await client.query('SELECT quote_group_id, draft_data_json FROM quote_versions WHERE id = $1', [proposal.quote_version_id])
         const qvRow = qvRes.rows[0]
         const quoteGroupId = qvRow?.quote_group_id
         const draft = qvRow?.draft_data_json || {}
+
+        if (proposal.lead_id && quoteGroupId) {
+          const otherAcceptedRes = await client.query(
+            `SELECT qg.id FROM quote_versions qv
+             JOIN quote_groups qg ON qg.id = qv.quote_group_id
+             WHERE qg.lead_id = $1 AND qv.status = 'ACCEPTED' AND qg.id <> $2
+             LIMIT 1`,
+            [proposal.lead_id, quoteGroupId]
+          )
+          if (otherAcceptedRes.rows.length > 0) {
+            await client.query('ROLLBACK')
+            return reply.code(400).send({ error: 'Another quote group is already accepted for this lead.' })
+          }
+        }
 
         await client.query(
           `UPDATE quote_versions SET status = 'SUPERSEDED'

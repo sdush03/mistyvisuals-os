@@ -399,6 +399,7 @@ fastify.get('/api/photos/file/*', async (req, reply) => {
     const stat = await fs.promises.stat(filePath)
     const contentType = getImageContentType(path.basename(filePath))
     reply.header('Accept-Ranges', 'bytes')
+    reply.header('Cache-Control', 'public, max-age=31536000, immutable')
 
     const range = req.headers.range
     if (range && (contentType.startsWith('video/') || contentType.startsWith('audio/'))) {
@@ -423,6 +424,7 @@ fastify.get('/api/photos/file/*', async (req, reply) => {
     if (publicDomain.startsWith('https://')) publicDomain = publicDomain.substring(8);
     publicDomain = publicDomain.replace(/\/$/, '');
     const encodedPath = relativePath.split('/').map(encodeURIComponent).join('/');
+    reply.header('Cache-Control', 'public, max-age=31536000, immutable');
     return reply.redirect(`https://${publicDomain}/${encodedPath}`);
   }
 })

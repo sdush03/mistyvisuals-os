@@ -484,7 +484,7 @@ async function generateAgreementPdf(token, reply) {
   let ownerSig = null
   try {
     const res = await pool.query(
-      "SELECT name, signature_image, signature_image_dark FROM users WHERE email = 'dushyant@mistyvisuals.com' OR role = 'admin' ORDER BY id LIMIT 1"
+      "SELECT name, signature_image, signature_image_dark FROM users WHERE email = 'dushyant@mistyvisuals.com' OR role = 'admin' ORDER BY CASE WHEN email = 'dushyant@mistyvisuals.com' THEN 0 ELSE 1 END, id LIMIT 1"
     )
     if (res.rows.length > 0) ownerSig = res.rows[0]
   } catch (e) {}
@@ -511,15 +511,20 @@ async function generateAgreementPdf(token, reply) {
 
   // Right Side (Client)
   const rawSigImage = draft.signatureImageDark || draft.signatureImage
+  const isLightOnlySignature = !draft.signatureImageDark && Boolean(draft.signatureImage)
   const pdfSigImage = resolveImageInput(rawSigImage)
   let currentY = imageYStart;
 
   if (pdfSigImage) {
     try {
+      if (isLightOnlySignature) {
+        // Historical white-ink-only PNGs would be invisible on white paper without a dark backing
+        doc.save().roundedRect(rightX, currentY, maxSigWidth, maxSigHeight, 4).fill('#171717').restore()
+      }
       doc.image(pdfSigImage, rightX, currentY, { fit: [maxSigWidth, maxSigHeight], align: 'left' })
       currentY += maxSigHeight + 10;
     } catch (e) {
-      // image failed to load
+      console.warn('[agreement-pdf] Failed to render client signature image:', e?.message || e)
     }
   }
 

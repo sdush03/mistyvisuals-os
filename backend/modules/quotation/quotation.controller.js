@@ -34,7 +34,11 @@ const deleteQuoteGroup = handle(async (req) => {
 
 const createQuoteVersion = handle(async (req) => {
   const { groupId } = req.params
-  return service.createQuoteVersion(groupId, req.body || {})
+  const body = req.body || {}
+  return service.createQuoteVersion(groupId, {
+    ...body,
+    createdBy: req.auth?.sub ?? body.createdBy,
+  })
 })
 
 const listQuoteVersions = handle(async (req) => {
@@ -75,7 +79,11 @@ const calculatePricing = handle(async (req) => {
 
 const addNegotiation = handle(async (req) => {
   const { id } = req.params
-  return service.addNegotiation(id, req.body || {})
+  const body = req.body || {}
+  return service.addNegotiation(id, {
+    ...body,
+    createdBy: req.auth?.sub ?? body.createdBy,
+  })
 })
 
 const listNegotiations = handle(async (req) => {
@@ -140,7 +148,7 @@ const acceptProposal = handle(async (req) => {
 
 const confirmPayment = handle(async (req) => {
   const { token } = req.params
-  return service.confirmPayment(token, req.body || {})
+  return service.confirmPayment(token, req.body || {}, { auth: req.auth || null })
 })
 
 const requestAddons = handle(async (req) => {
@@ -165,7 +173,7 @@ const generatePaymentLink = handle(async (req) => {
 
 const applyProjectRevision = handle(async (req) => {
   const { id } = req.params
-  return service.applyProjectRevision(id)
+  return service.applyProjectRevision(id, req.auth)
 })
 
 const handleRazorpayWebhook = async (req, reply) => {
