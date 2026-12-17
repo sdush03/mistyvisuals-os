@@ -1850,7 +1850,7 @@ export default function ProjectDetailPage() {
                   {hasDiscount && pricing && (
                     <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pb-4 mb-4 border-b border-[var(--border)] text-xs">
                       <div>
-                        <span className="text-neutral-500 mr-1.5">Display Price:</span>
+                        <span className="text-neutral-500 mr-1.5">Total Cost of Production:</span>
                         <span className="font-semibold text-[var(--foreground)]">{fmtMoney(displayPrice)}</span>
                       </div>
                       <div className="text-emerald-500">
