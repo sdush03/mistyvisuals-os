@@ -60,6 +60,37 @@ export function buildInviteMessage(data: ShareGalleryData, tier: AccessTier): st
 }
 
 /**
+ * Generates a single WhatsApp-formatted message containing both Full & Partial Access links
+ */
+export function buildCombinedInviteMessage(data: ShareGalleryData): string {
+  const coupleName = (data.crmName || data.title || 'there').trim()
+  const fullLink = buildGalleryUrl(data.slug, data.passcode)
+  const partialLink = buildGalleryUrl(data.slug, data.partialPasscode)
+  const fullCodeLine = data.passcode?.trim() ? `\nCode- ${data.passcode.trim()}` : ''
+  const partialCodeLine = data.partialPasscode?.trim() ? `\nCode- ${data.partialPasscode.trim()}` : ''
+
+  return [
+    `Greetings *${coupleName}* !`,
+    '',
+    'Your photos are now live on our *My Circle* platform.',
+    '',
+    '*Full Access Link* - Complete access to all the photos.',
+    fullLink + fullCodeLine,
+    '',
+    '',
+    "*Partial Access Link* - Access to only the attendee's own photos and highlights through facial recognition.",
+    partialLink + partialCodeLine,
+    '',
+    '',
+    'The gallery will be active for *6 months*.',
+    '',
+    'We’d love to hear your feedback. In case of any issues, feel free to reach out!',
+    '',
+    'Team *Misty Visuals* ❤️',
+  ].join('\n')
+}
+
+/**
  * Helper to copy text to clipboard with fallback
  */
 export async function copyToClipboard(text: string): Promise<boolean> {

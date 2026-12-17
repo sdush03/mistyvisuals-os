@@ -6,6 +6,7 @@ import {
   ShareGalleryData,
   AccessTier,
   buildInviteMessage,
+  buildCombinedInviteMessage,
   copyToClipboard,
 } from '@/lib/shareURL'
 import PrintQRModal from './PrintQRModal'
@@ -56,6 +57,12 @@ export default function ShareGalleryModal({ gallery, onClose, onToast }: ShareGa
     if (success) triggerToast('Message Copied to Clipboard')
   }
 
+  const handleCopyCombinedInvite = async () => {
+    const text = buildCombinedInviteMessage(gallery)
+    const success = await copyToClipboard(text)
+    if (success) triggerToast('Message Copied to Clipboard')
+  }
+
   if (!mounted) return null
 
   return createPortal(
@@ -91,9 +98,20 @@ export default function ShareGalleryModal({ gallery, onClose, onToast }: ShareGa
             ✕
           </button>
 
-          <h3 className="font-sans text-lg font-bold text-center mb-6 text-[#111111] tracking-tight">
+          <h3 className="font-sans text-lg font-bold text-center mb-3 text-[#111111] tracking-tight">
             Share Group Invite
           </h3>
+
+          <div className="flex justify-end mb-3">
+            <button
+              type="button"
+              onClick={handleCopyCombinedInvite}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#005ea2]/10 hover:bg-[#005ea2]/15 border border-[#005ea2]/25 text-[#005ea2] rounded-lg font-sans text-[11px] font-semibold transition cursor-pointer"
+              title="Copy complete invite message with both Full & Partial Access links"
+            >
+              📋 Copy All
+            </button>
+          </div>
 
           <div className="space-y-4">
             {/* Card 1: Partial Access */}
