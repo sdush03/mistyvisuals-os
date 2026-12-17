@@ -6,6 +6,7 @@ module.exports = async function(api, opts) {
   } = opts;
   const { sortProjectEvents } = require('../utils/sortEvents');
   const { sortTeamRoles } = require('../utils/sortTeamRoles');
+  const { resolveQuotePricing, resolveProjectQuotePricing, buildInvoiceLineItemsFromPricing } = require('../utils/quotePricing');
   const {
     syncProjectPreCalls,
     syncPreCallAssigneeFromCreativeDirector,
@@ -211,6 +212,12 @@ module.exports = async function(api, opts) {
                 l.amount_quoted,
                 0
               ) AS amount,
+              ps.snapshot_json AS _snapshot_json,
+              qv.draft_data_json AS _qv_draft_data_json,
+              qv.sales_override_price AS _qv_sales_override_price,
+              qv.target_price AS _qv_target_price,
+              l.amount_quoted AS _lead_amount_quoted,
+              l.discounted_amount AS _lead_discounted_amount,
               (
                 SELECT COUNT(*)::int
                 FROM project_pre_calls ppc
@@ -237,6 +244,8 @@ module.exports = async function(api, opts) {
        LEFT JOIN users u_cd ON u_cd.id = p.creative_director_id
        LEFT JOIN leads l ON l.id = p.lead_id
        LEFT JOIN users u_assigned ON u_assigned.id = l.assigned_user_id
+       LEFT JOIN proposal_snapshots ps ON ps.id = p.proposal_snapshot_id
+       LEFT JOIN quote_versions qv ON qv.id = p.quote_version_id
        ${where}
        ORDER BY p.start_date ASC NULLS LAST, p.created_at DESC`,
       params
@@ -244,10 +253,43 @@ module.exports = async function(api, opts) {
 
     const isAdmin = Array.isArray(auth.roles) ? auth.roles.includes('admin') : auth.role === 'admin';
     const rows = r.rows.map(row => {
+      const {
+        _snapshot_json,
+        _qv_draft_data_json,
+        _qv_sales_override_price,
+        _qv_target_price,
+        _lead_amount_quoted,
+        _lead_discounted_amount,
+        ...cleanRow
+      } = row;
       const canEdit = isAdmin || (!!auth.sub && (auth.sub === row.assigned_user_id || auth.sub === row.project_manager_id || auth.sub === row.creative_director_id));
+      let resolvedAmount = row.amount;
+      if (_snapshot_json) {
+        const snap = typeof _snapshot_json === 'string' ? (() => { try { return JSON.parse(_snapshot_json); } catch { return {}; } })() : _snapshot_json;
+        const p = resolveQuotePricing({
+          draftData: snap?.draftData || snap?.draft_data || {},
+          salesOverridePrice: snap?.salesOverridePrice,
+          targetPrice: snap?.targetPrice,
+        });
+        if (p.final_price > 0) resolvedAmount = p.final_price;
+      } else if (_qv_draft_data_json || _qv_sales_override_price || _qv_target_price) {
+        const p = resolveQuotePricing({
+          draftData: _qv_draft_data_json || {},
+          salesOverridePrice: _qv_sales_override_price,
+          targetPrice: _qv_target_price,
+        });
+        if (p.final_price > 0) resolvedAmount = p.final_price;
+      } else if (_lead_discounted_amount || _lead_amount_quoted) {
+        const p = resolveQuotePricing({
+          leadAmountQuoted: _lead_amount_quoted,
+          leadDiscountedAmount: _lead_discounted_amount,
+        });
+        if (p.final_price > 0) resolvedAmount = p.final_price;
+      }
       return {
-        ...row,
-        events: sortProjectEvents(row.events),
+        ...cleanRow,
+        amount: resolvedAmount,
+        events: sortProjectEvents(cleanRow.events),
         can_edit: canEdit,
         canEdit: canEdit
       };
@@ -395,19 +437,40 @@ module.exports = async function(api, opts) {
     )
 
     const invoice = invoiceRes.rows[0] || null
-    if (invoice && Array.isArray(invoice.payment_schedule) && invoice.payment_schedule.length > 0) {
-      const { reconcilePaymentSchedule } = require('../utils/reconcilePaymentSchedule')
-      const agreedTotal = Number(invoice.total_amount || 0)
+    const signedPricing = await resolveProjectQuotePricing(pool, project, invoice)
+    project.signed_pricing = signedPricing
+
+    if (invoice) {
+      invoice.signed_pricing = signedPricing
+      const agreedTotal = Number(signedPricing?.final_price > 0 ? signedPricing.final_price : (invoice.total_amount || 0))
       if (agreedTotal > 0) {
-        const reconciled = reconcilePaymentSchedule(invoice.payment_schedule, agreedTotal)
-        if (reconciled !== invoice.payment_schedule) {
-          const oldFirstAmt = Number(invoice.payment_schedule[0]?.amount || 0)
-          const newFirstAmt = Number(reconciled[0]?.amount || 0)
-          if (Number(invoice.advance_amount || 0) === oldFirstAmt && newFirstAmt > 0) {
-            invoice.advance_amount = newFirstAmt
-            invoice.balance_amount = Math.max(0, agreedTotal - newFirstAmt)
+        if (Math.abs(Number(invoice.total_amount || 0) - agreedTotal) > 1) {
+          const paidRes = await pool.query(
+            `SELECT COALESCE(SUM(COALESCE(amount, amount_applied, 0)), 0) AS total_paid FROM invoice_payments WHERE invoice_id = $1`,
+            [invoice.id]
+          ).catch(() => ({ rows: [{ total_paid: 0 }] }))
+          const totalPaid = Number(paidRes.rows[0]?.total_paid || 0)
+          invoice.total_amount = agreedTotal
+          invoice.balance_amount = Math.max(0, agreedTotal - totalPaid)
+        }
+        if (Array.isArray(invoice.line_items) && signedPricing?.final_price > 0) {
+          const liSum = invoice.line_items.reduce((s, li) => s + Number(li.amount || 0) * Number(li.quantity || 1), 0)
+          if (Math.abs(liSum - agreedTotal) > 1) {
+            invoice.line_items = buildInvoiceLineItemsFromPricing(signedPricing)
           }
-          invoice.payment_schedule = reconciled
+        }
+        if (Array.isArray(invoice.payment_schedule) && invoice.payment_schedule.length > 0) {
+          const { reconcilePaymentSchedule } = require('../utils/reconcilePaymentSchedule')
+          const reconciled = reconcilePaymentSchedule(invoice.payment_schedule, agreedTotal)
+          if (reconciled !== invoice.payment_schedule) {
+            const oldFirstAmt = Number(invoice.payment_schedule[0]?.amount || 0)
+            const newFirstAmt = Number(reconciled[0]?.amount || 0)
+            if (Number(invoice.advance_amount || 0) === oldFirstAmt && newFirstAmt > 0) {
+              invoice.advance_amount = newFirstAmt
+              invoice.balance_amount = Math.max(0, agreedTotal - (invoice.advance_paid ? newFirstAmt : 0))
+            }
+            invoice.payment_schedule = reconciled
+          }
         }
       }
     }

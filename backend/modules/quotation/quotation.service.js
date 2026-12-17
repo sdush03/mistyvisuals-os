@@ -4,6 +4,7 @@ const { QuoteStatus, PricingItemType, NegotiationType } = require('./quotation.t
 const { pool } = require('../../db')
 const { sortProjectEvents } = require('../../utils/sortEvents')
 const { sortTeamRoles } = require('../../utils/sortTeamRoles')
+const { resolveQuotePricing } = require('../../utils/quotePricing')
 const { GoogleGenerativeAI } = require('@google/generative-ai')
 
 const apiKey = process.env.GEMINI_API_KEY
@@ -1100,7 +1101,15 @@ const buildProposalSnapshot = async (version) => {
   if (!calculatedPrice || calculatedPrice === 0) calculatedPrice = itemTotal
 
   const override = toNumber(version.salesOverridePrice)
-  const effectivePrice = (override !== null && !Number.isNaN(override)) ? override : calculatedPrice
+  const resolvedPricing = resolveQuotePricing({
+    draftData: version.draftDataJson || {},
+    salesOverridePrice: override,
+    targetPrice: toNumber(version.targetPrice),
+    fallbackTitle: version.quoteGroup?.title || 'Proposal',
+  })
+  const effectivePrice = resolvedPricing.final_price > 0
+    ? resolvedPricing.final_price
+    : ((override !== null && !Number.isNaN(override)) ? override : 0)
 
   return {
     quoteTitle: version.quoteGroup?.title || 'Proposal',
@@ -1477,18 +1486,14 @@ const acceptProposal = async (token, { tierId, signatureName, signatureImage, si
       await pool.query(`UPDATE leads SET status = 'Awaiting Advance', awaiting_advance_since = COALESCE(awaiting_advance_since, NOW()), converted_at = COALESCE(converted_at, NOW()) WHERE id = $1`, [leadId])
     }
 
-    // Sync Lead Pricing to the accepted tier (or version-level price if no tiers)
-    const activeTierId = tierId || draft.selectedTierId || draft.tiers?.[0]?.id
-    const selectedTier = draft.tiers?.find((t) => t.id === activeTierId) || draft.tiers?.[0] || null
-    let syncAmount = null
-    let syncDiscount = null
-    if (selectedTier) {
-      syncAmount = selectedTier.overridePrice ?? selectedTier.price
-      syncDiscount = selectedTier.discountedPrice ?? null
-    } else {
-      // Non-tiered quote: fall back to version-level override/calculated price
-      syncAmount = toNumber(version.salesOverridePrice) || toNumber(version.calculatedPrice) || null
-    }
+    // Sync Lead Pricing to the accepted tier (or version-level display price; never calculatedPrice)
+    const pricing = resolveQuotePricing({
+      draftData: draft,
+      salesOverridePrice: updatePayload.salesOverridePrice ?? version.salesOverridePrice,
+      targetPrice: version.targetPrice,
+    })
+    const syncAmount = pricing.display_price > 0 ? pricing.display_price : null
+    const syncDiscount = pricing.discount_amount > 0 ? pricing.final_price : null
     if (syncAmount != null) {
       await repo.syncLeadPricing(leadId, syncAmount, syncDiscount).catch(() => {})
     }
@@ -1560,18 +1565,14 @@ const confirmPayment = async (token, { tierId } = {}) => {
   let projectId = null
 
   if (leadId) {
-    // 1. Sync Lead Pricing to the accepted tier (or version-level price if no tiers)
-    const activeTierId = tierId || draft.selectedTierId || draft.tiers?.[0]?.id
-    const selectedTier = draft.tiers?.find((t) => t.id === activeTierId) || draft.tiers?.[0] || null
-    let amountQuoted = null
-    let discountedAmount = null
-    if (selectedTier) {
-      amountQuoted = selectedTier.overridePrice ?? selectedTier.price
-      discountedAmount = selectedTier.discountedPrice ?? null
-    } else {
-      // Non-tiered quote: fall back to version-level override/calculated price
-      amountQuoted = toNumber(version.salesOverridePrice) || toNumber(version.calculatedPrice) || null
-    }
+    // 1. Sync Lead Pricing to the accepted tier (or version-level display price; never calculatedPrice)
+    const pricing = resolveQuotePricing({
+      draftData: draft,
+      salesOverridePrice: updatePayload.salesOverridePrice ?? version.salesOverridePrice,
+      targetPrice: version.targetPrice,
+    })
+    const amountQuoted = pricing.display_price > 0 ? pricing.display_price : null
+    const discountedAmount = pricing.discount_amount > 0 ? pricing.final_price : null
     if (amountQuoted != null) {
       await repo.syncLeadPricing(leadId, amountQuoted, discountedAmount).catch(() => {})
     }
@@ -2104,7 +2105,12 @@ async function generatePaymentLink(token) {
       }
     }
   } else {
-    baseAmount = Number(snapshot.salesOverridePrice ?? snapshot.calculatedPrice ?? 0)
+    const pricing = resolveQuotePricing({
+      draftData: draft,
+      salesOverridePrice: snapshot.salesOverridePrice ?? version.salesOverridePrice,
+      targetPrice: snapshot.targetPrice ?? version.targetPrice,
+    })
+    baseAmount = pricing.final_price
     isRazorpayEligible = true
   }
 

@@ -117,11 +117,17 @@ export default function StoryViewer({
   const testimonials = (draft.testimonials || []).filter((t: any) => t && (t.testimonial_text || t.media_url))
 
   const totalPrice = useMemo(() => {
+    const tiers = Array.isArray(draft?.tiers) ? draft.tiers : []
+    const activeTierId = draft?.selectedTierId || tiers.find((t: any) => t?.isPopular)?.id || tiers[0]?.id
+    const activeTier = (activeTierId ? tiers.find((t: any) => t?.id === activeTierId) : null) || tiers[0]
+    if (activeTier) {
+      return Number(activeTier.discountedPrice ?? activeTier.overridePrice ?? activeTier.price ?? 0)
+    }
     if (snapshot?.salesOverridePrice !== undefined && snapshot?.salesOverridePrice !== null) {
       return Number(snapshot.salesOverridePrice || 0)
     }
-    return Number(snapshot?.calculatedPrice || 0)
-  }, [snapshot])
+    return Number(snapshot?.targetPrice || 0)
+  }, [snapshot, draft])
 
   const sortedEvents = useMemo(() => {
     const events = Array.isArray(draft.events) ? [...draft.events] : []

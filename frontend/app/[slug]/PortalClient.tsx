@@ -78,6 +78,8 @@ interface SignedPricing {
   display_price?: number
   discount_amount: number
   discounted_price: number
+  final_price?: number
+  has_discount?: boolean
   tier_name?: string
   discount_label?: string | null
 }
@@ -1319,43 +1321,48 @@ export default function PortalClient({ slug }: PortalClientProps) {
                 </div>
 
                 <div className="space-y-4">
-                  {/* Signed Contract Pricing Breakdown */}
+                  {/* Signed Contract Pricing Breakdown (Display Price & Discounted Price only) */}
                   {(() => {
                     const pricing = projectData?.signed_pricing || invoice.signed_pricing || null
-                    const totalCostOfProduction = Number(
-                      pricing?.total_cost_of_production ?? pricing?.display_price ?? invoice.subtotal ?? invoice.total_amount ?? 0
+                    const displayPrice = Number(
+                      pricing?.display_price ?? pricing?.total_cost_of_production ?? invoice.total_amount ?? 0
                     )
-                    const discountedPrice = Number(
-                      pricing?.discounted_price ?? invoice.total_amount ?? totalCostOfProduction
+                    const finalPrice = Number(
+                      pricing?.final_price ?? pricing?.discounted_price ?? invoice.total_amount ?? displayPrice
                     )
-                    const discountAmount = pricing?.discount_amount !== undefined 
-                      ? Number(pricing.discount_amount) 
-                      : Math.max(0, totalCostOfProduction - discountedPrice)
+                    const discountAmount = pricing ? Math.max(0, Number(pricing.discount_amount || 0)) : 0
                     const discountLabel = pricing?.discount_label || 'Package Discount'
 
                     return (
                       <div className="space-y-2.5 pb-2">
-                        <div className="flex justify-between items-center text-sm">
-                          <span className="text-neutral-600 font-medium">Total Cost of Production</span>
-                          <span className="font-semibold text-neutral-900">{formatCurrency(totalCostOfProduction)}</span>
-                        </div>
+                        {discountAmount > 0 ? (
+                          <>
+                            <div className="flex justify-between items-center text-sm">
+                              <span className="text-neutral-600 font-medium">Total Cost of Production</span>
+                              <span className="font-semibold text-neutral-900">{formatCurrency(displayPrice)}</span>
+                            </div>
 
-                        {discountAmount > 0 && (
-                          <div className="flex justify-between items-center text-sm text-emerald-600 font-medium">
-                            <span className="flex items-center gap-1.5">
-                              <svg className="w-4 h-4 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
-                              </svg>
-                              {discountLabel}
-                            </span>
-                            <span className="font-semibold">- {formatCurrency(discountAmount)}</span>
+                            <div className="flex justify-between items-center text-sm text-emerald-600 font-medium">
+                              <span className="flex items-center gap-1.5">
+                                <svg className="w-4 h-4 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
+                                </svg>
+                                {discountLabel}
+                              </span>
+                              <span className="font-semibold">- {formatCurrency(discountAmount)}</span>
+                            </div>
+
+                            <div className="flex justify-between items-center pt-2.5 border-t border-neutral-100 text-sm">
+                              <span className="font-bold text-neutral-900">Final Price</span>
+                              <span className="font-extrabold text-neutral-900 text-base">{formatCurrency(finalPrice)}</span>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="flex justify-between items-center text-sm">
+                            <span className="font-bold text-neutral-900">Final Price</span>
+                            <span className="font-extrabold text-neutral-900 text-base">{formatCurrency(finalPrice)}</span>
                           </div>
                         )}
-
-                        <div className="flex justify-between items-center pt-2.5 border-t border-neutral-100 text-sm">
-                          <span className="font-bold text-neutral-900">Final Price</span>
-                          <span className="font-extrabold text-neutral-900 text-base">{formatCurrency(discountedPrice)}</span>
-                        </div>
                       </div>
                     )
                   })()}

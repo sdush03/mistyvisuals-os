@@ -107,7 +107,7 @@ async function generateAgreementPdf(token, reply) {
     activeTier = tiers.find(t => t.id === draft.selectedTierId) || activeTier
   }
   const tierName = activeTier.name || 'Essential'
-  const originalPrice = Number(activeTier.overridePrice ?? activeTier.price ?? snapshot.salesOverridePrice ?? snapshot.calculatedPrice ?? 0)
+  const originalPrice = Number(activeTier.overridePrice ?? activeTier.price ?? snapshot.salesOverridePrice ?? snapshot.targetPrice ?? 0)
   const hasDiscount = activeTier.discountedPrice != null && activeTier.discountedPrice > 0
   const discountedPrice = hasDiscount ? Number(activeTier.discountedPrice) : null
 

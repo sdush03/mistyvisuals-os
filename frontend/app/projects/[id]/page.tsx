@@ -1840,27 +1840,49 @@ export default function ProjectDetailPage() {
           <div className="bg-[var(--surface)] rounded-xl border border-[var(--border)] p-6 text-center text-sm text-neutral-500">No invoice generated yet.</div>
         ) : (
           <div className="bg-[var(--surface)] rounded-xl border border-[var(--border)] p-5 md:p-6">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-5">
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">Final Price</div>
-                <div className="text-lg font-semibold text-[var(--foreground)]">{fmtMoney(invoice.total_amount)}</div>
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">Advance</div>
-                <div className="flex items-center gap-2">
-                  <span className="text-lg font-semibold text-[var(--foreground)]">{fmtMoney(invoice.advance_amount)}</span>
-                  {invoice.advance_paid && <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/15 text-emerald-400">PAID</span>}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">Balance</div>
-                <div className="text-lg font-semibold text-[var(--foreground)]">{fmtMoney(invoice.balance_amount)}</div>
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">Status</div>
-                <span className={`px-2 py-1 rounded-md text-[10px] font-semibold uppercase border ${INVOICE_STATUS_COLORS[invoice.status] || INVOICE_STATUS_COLORS.draft}`}>{invoice.status}</span>
-              </div>
-            </div>
+            {(() => {
+              const pricing = invoice.signed_pricing
+              const hasDiscount = Boolean(pricing && Number(pricing.discount_amount || 0) > 0)
+              const displayPrice = Number(pricing?.display_price ?? invoice.total_amount ?? 0)
+              const finalPrice = Number(pricing?.final_price ?? invoice.total_amount ?? 0)
+              return (
+                <>
+                  {hasDiscount && pricing && (
+                    <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pb-4 mb-4 border-b border-[var(--border)] text-xs">
+                      <div>
+                        <span className="text-neutral-500 mr-1.5">Display Price:</span>
+                        <span className="font-semibold text-[var(--foreground)]">{fmtMoney(displayPrice)}</span>
+                      </div>
+                      <div className="text-emerald-500">
+                        <span className="mr-1.5">{pricing.discount_label || 'Discount'}:</span>
+                        <span className="font-semibold">- {fmtMoney(pricing.discount_amount)}</span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-5">
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">Final Price</div>
+                      <div className="text-lg font-semibold text-[var(--foreground)]">{fmtMoney(finalPrice)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">Advance</div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-lg font-semibold text-[var(--foreground)]">{fmtMoney(invoice.advance_amount)}</span>
+                        {invoice.advance_paid && <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/15 text-emerald-400">PAID</span>}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">Balance</div>
+                      <div className="text-lg font-semibold text-[var(--foreground)]">{fmtMoney(invoice.balance_amount)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-1">Status</div>
+                      <span className={`px-2 py-1 rounded-md text-[10px] font-semibold uppercase border ${INVOICE_STATUS_COLORS[invoice.status] || INVOICE_STATUS_COLORS.draft}`}>{invoice.status}</span>
+                    </div>
+                  </div>
+                </>
+              )
+            })()}
 
             {/* Payment Schedule Steps */}
             {invoice.payment_schedule && invoice.payment_schedule.length > 0 && (

@@ -23,6 +23,7 @@
 const { pool } = require('../db')
 const { sortProjectEvents } = require('./sortEvents')
 const { syncProjectPreCalls } = require('./projectPreCalls')
+const { resolveQuotePricing, buildInvoiceLineItemsFromPricing } = require('./quotePricing')
 
 function classifyDeliverableType(name) {
   if (!name) return 'other'
@@ -345,22 +346,14 @@ async function syncProjectFromQuote(versionId, options = {}) {
     }
 
     // ── 7. FINANCIAL REBALANCING ───────────────────────────────────────
-    // Calculate total amount from V3
-    const activeTierId = draftData.selectedTierId || draftData.tiers?.find((t) => t.isPopular)?.id || draftData.tiers?.[0]?.id
-    const selectedTier = draftData.tiers?.find((t) => t.id === activeTierId) || draftData.tiers?.[0] || null
-
-    let totalAmount = null
-    if (selectedTier) {
-      if (selectedTier.discountedPrice != null && Number(selectedTier.discountedPrice) > 0) {
-        totalAmount = Number(selectedTier.discountedPrice)
-      } else if (selectedTier.overridePrice != null && Number(selectedTier.overridePrice) > 0) {
-        totalAmount = Number(selectedTier.overridePrice)
-      } else {
-        totalAmount = Number(selectedTier.price ?? 0)
-      }
-    } else {
-      totalAmount = Number(version.sales_override_price ?? version.calculated_price ?? version.target_price ?? draftData.totalAmount ?? 0)
-    }
+    // Resolve total amount strictly from Display Price / Discounted Price (never calculated_price)
+    const resolvedPricing = resolveQuotePricing({
+      draftData,
+      salesOverridePrice: version.sales_override_price,
+      targetPrice: version.target_price,
+      fallbackTitle: version.quote_title || 'Contract Package',
+    })
+    let totalAmount = resolvedPricing.final_price || Number(draftData.totalAmount ?? 0)
     if (!totalAmount || isNaN(totalAmount) || totalAmount < 0) totalAmount = 0
 
     // Resolve advance amount from V3
@@ -434,20 +427,11 @@ async function syncProjectFromQuote(versionId, options = {}) {
         [totalAmount, remainingBalance, advanceAmount, invStatus, JSON.stringify(invMeta), invoiceId]
       )
 
-      // Rebuild line items from V3 pricing items
+      // Rebuild line items strictly from Display Price and Discounted Price (never item-level calculatedPrice)
       await client.query(`DELETE FROM invoice_line_items WHERE invoice_id = $1`, [invoiceId])
-      const lineItems = []
-      for (const item of rawPricingItems) {
-        if (item.type === 'DELIVERABLE' || item.type === 'TEAM' || item.itemType === 'DELIVERABLE' || item.itemType === 'TEAM_ROLE') {
-          const amount = Number(item.price || item.rate || item.amount || item.unitPrice || item.totalPrice || 0)
-          const quantity = Number(item.quantity || item.qty || 1)
-          const description = item.title || item.name || item.label || 'Item'
-          if (amount > 0) lineItems.push({ description, amount, quantity })
-        }
-      }
-      const discount = Number(draftData.discount || 0)
-      if (discount > 0) {
-        lineItems.push({ description: 'Package Discount', amount: -discount, quantity: 1 })
+      const lineItems = buildInvoiceLineItemsFromPricing(resolvedPricing)
+      if (lineItems.length === 0 && totalAmount > 0) {
+        lineItems.push({ description: 'Signed Package', amount: totalAmount, quantity: 1 })
       }
       for (const li of lineItems) {
         const lineTotal = Number(li.amount || 0) * Number(li.quantity || 1)
@@ -517,14 +501,8 @@ async function syncProjectFromQuote(versionId, options = {}) {
 
     // ── 8. SYNC LEAD PRICING & STATUS ─────────────────────────────────
     if (leadId && totalAmount > 0) {
-      const quotedBaseAmount = selectedTier
-        ? Number((selectedTier.overridePrice != null && Number(selectedTier.overridePrice) > 0)
-            ? selectedTier.overridePrice
-            : (selectedTier.price ?? totalAmount))
-        : totalAmount
-      const discountedAmount = (selectedTier?.discountedPrice != null && Number(selectedTier.discountedPrice) > 0)
-        ? Number(selectedTier.discountedPrice)
-        : null
+      const quotedBaseAmount = resolvedPricing.display_price > 0 ? resolvedPricing.display_price : totalAmount
+      const discountedAmount = resolvedPricing.discount_amount > 0 ? resolvedPricing.final_price : null
       await client.query(
         `UPDATE leads 
          SET amount_quoted = $1, discounted_amount = $2, status = 'Converted', updated_at = NOW() 

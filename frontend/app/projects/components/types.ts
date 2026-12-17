@@ -134,6 +134,17 @@ export interface LineItem {
   quantity: number
 }
 
+export interface SignedPricing {
+  display_price: number
+  total_cost_of_production: number
+  discounted_price: number
+  final_price: number
+  discount_amount: number
+  discount_label: string | null
+  has_discount: boolean
+  tier_name?: string
+}
+
 export interface Invoice {
   id: number
   lead_id: number
@@ -150,6 +161,7 @@ export interface Invoice {
   is_verified: boolean
   share_token: string | null
   payment_schedule: any[] | null
+  signed_pricing?: SignedPricing | null
 }
 
 export interface ProjectListItem {

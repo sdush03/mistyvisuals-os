@@ -7,6 +7,7 @@ const {
 } = require('../utils/r2')
 const { parsePhoneNumberFromString } = require('libphonenumber-js')
 const { sortProjectEvents } = require('../utils/sortEvents')
+const { resolveQuotePricing, resolveProjectQuotePricing } = require('../utils/quotePricing')
 
 // Upload rate limiting per project: max 10 uploads in 10 minutes
 const projectUploadAttempts = new Map()
@@ -406,151 +407,15 @@ module.exports = async function(api, opts) {
 
     const invoice = invoiceRes.rows[0] || null
 
-    // Resolve signed contract pricing directly from the signed quotation package
-    let signedPricing = null
-
-    // 1. Check Proposal Snapshot (holds the exact package signed by the client)
-    if (project.proposal_snapshot_id) {
-      try {
-        const snapRes = await pool.query(
-          `SELECT snapshot_json FROM proposal_snapshots WHERE id = $1`,
-          [project.proposal_snapshot_id]
-        )
-        if (snapRes.rows.length) {
-          let sJson = snapRes.rows[0].snapshot_json
-          if (typeof sJson === 'string') sJson = JSON.parse(sJson)
-          const draftData = sJson?.draftData || {}
-          const selectedTierId = draftData.selectedTierId || draftData.tiers?.find(t => t.isPopular)?.id || draftData.tiers?.[0]?.id
-          const tier = draftData.tiers?.find(t => t.id === selectedTierId) || draftData.tiers?.[0]
-          
-          if (tier) {
-            const costOfProduction = Number(tier.overridePrice ?? tier.price ?? sJson.calculatedPrice ?? sJson.effectivePrice ?? 0)
-            const discountedPrice = (tier.discountedPrice !== null && tier.discountedPrice !== undefined && Number(tier.discountedPrice) > 0)
-              ? Number(tier.discountedPrice)
-              : (invoice?.total_amount ? Number(invoice.total_amount) : costOfProduction)
-            const discountAmount = Math.max(0, costOfProduction - discountedPrice)
-
-            if (costOfProduction > 0 || discountedPrice > 0) {
-              signedPricing = {
-                total_cost_of_production: costOfProduction,
-                display_price: costOfProduction,
-                discount_amount: discountAmount,
-                discounted_price: discountedPrice,
-                tier_name: tier.name || 'Contract Package',
-                discount_label: tier.discountLabel || (discountAmount > 0 ? 'Package Discount' : null)
-              }
-            }
-          } else if (sJson.salesOverridePrice || sJson.calculatedPrice || sJson.effectivePrice) {
-            const costOfProduction = Number(sJson.salesOverridePrice || sJson.calculatedPrice || sJson.effectivePrice || 0)
-            const discountedPrice = invoice?.total_amount ? Number(invoice.total_amount) : costOfProduction
-            const discountAmount = Math.max(0, costOfProduction - discountedPrice)
-            signedPricing = {
-              total_cost_of_production: costOfProduction,
-              display_price: costOfProduction,
-              discount_amount: discountAmount,
-              discounted_price: discountedPrice,
-              tier_name: sJson.quoteTitle || 'Signed Package',
-              discount_label: discountAmount > 0 ? 'Package Discount' : null
-            }
-          }
-        }
-      } catch (err) {
-        req.log.error(err)
-      }
-    }
-
-    // 2. Check Quote Version if snapshot had no pricing
-    if (!signedPricing && project.quote_version_id) {
-      try {
-        const qvRes = await pool.query(
-          `SELECT calculated_price, sales_override_price, draft_data_json FROM quote_versions WHERE id = $1`,
-          [project.quote_version_id]
-        )
-        if (qvRes.rows.length) {
-          const qv = qvRes.rows[0]
-          const draftData = qv.draft_data_json || {}
-          const selectedTierId = draftData.selectedTierId || draftData.tiers?.[0]?.id
-          const tier = draftData.tiers?.find(t => t.id === selectedTierId) || draftData.tiers?.[0]
-          if (tier) {
-            const costOfProduction = Number(tier.overridePrice ?? tier.price ?? qv.calculated_price ?? 0)
-            const discountedPrice = (tier.discountedPrice !== null && tier.discountedPrice !== undefined && Number(tier.discountedPrice) > 0)
-              ? Number(tier.discountedPrice)
-              : (invoice?.total_amount ? Number(invoice.total_amount) : costOfProduction)
-            const discountAmount = Math.max(0, costOfProduction - discountedPrice)
-            signedPricing = {
-              total_cost_of_production: costOfProduction,
-              display_price: costOfProduction,
-              discount_amount: discountAmount,
-              discounted_price: discountedPrice,
-              tier_name: tier.name || 'Contract Package',
-              discount_label: tier.discountLabel || (discountAmount > 0 ? 'Package Discount' : null)
-            }
-          } else {
-            const costOfProduction = Number(qv.sales_override_price || qv.calculated_price || 0)
-            const discountedPrice = invoice?.total_amount ? Number(invoice.total_amount) : costOfProduction
-            const discountAmount = Math.max(0, costOfProduction - discountedPrice)
-            signedPricing = {
-              total_cost_of_production: costOfProduction,
-              display_price: costOfProduction,
-              discount_amount: discountAmount,
-              discounted_price: discountedPrice,
-              tier_name: 'Contract Package',
-              discount_label: discountAmount > 0 ? 'Package Discount' : null
-            }
-          }
-        }
-      } catch (err) {
-        req.log.error(err)
-      }
-    }
-
-    // 3. Check Lead Pricing synced from quotation
-    if (!signedPricing && project.lead_id) {
-      try {
-        const leadRes = await pool.query(
-          `SELECT amount_quoted, discounted_amount FROM leads WHERE id = $1`,
-          [project.lead_id]
-        )
-        if (leadRes.rows.length && (leadRes.rows[0].amount_quoted || leadRes.rows[0].discounted_amount)) {
-          const row = leadRes.rows[0]
-          const costOfProduction = Number(row.amount_quoted || 0)
-          const discountedPrice = row.discounted_amount ? Number(row.discounted_amount) : (invoice ? Number(invoice.total_amount) : costOfProduction)
-          const discountAmount = Math.max(0, costOfProduction - discountedPrice)
-          signedPricing = {
-            total_cost_of_production: costOfProduction,
-            display_price: costOfProduction,
-            discount_amount: discountAmount,
-            discounted_price: discountedPrice,
-            tier_name: 'Signed Package',
-            discount_label: discountAmount > 0 ? 'Package Discount' : null
-          }
-        }
-      } catch (err) {
-        req.log.error(err)
-      }
-    }
-
-    // 4. Fallback to Invoice subtotal and total amount
-    if (!signedPricing && invoice) {
-      const total = Number(invoice.total_amount || 0)
-      const subtotal = Number(invoice.subtotal || 0)
-      const costOfProduction = subtotal > total ? subtotal : total
-      const discountAmount = Math.max(0, costOfProduction - total)
-      signedPricing = {
-        total_cost_of_production: costOfProduction,
-        display_price: costOfProduction,
-        discount_amount: discountAmount,
-        discounted_price: total,
-        tier_name: 'Signed Package',
-        discount_label: discountAmount > 0 ? 'Package Discount' : null
-      }
-    }
+    // Resolve signed contract pricing strictly from Display Price and explicit Discounted Price
+    // (never carry forward internal calculatedPrice or fabricate discounts from invoice totals)
+    const signedPricing = await resolveProjectQuotePricing(pool, project, invoice)
 
     if (invoice) {
       invoice.signed_pricing = signedPricing
 
       const { reconcilePaymentSchedule } = require('../utils/reconcilePaymentSchedule')
-      const agreedTotal = Number(signedPricing?.discounted_price ?? invoice.total_amount ?? 0)
+      const agreedTotal = Number(signedPricing?.final_price ?? signedPricing?.discounted_price ?? invoice.total_amount ?? 0)
       if (agreedTotal > 0 && Array.isArray(invoice.payment_schedule)) {
         invoice.payment_schedule = reconcilePaymentSchedule(invoice.payment_schedule, agreedTotal)
       }
@@ -1388,7 +1253,7 @@ async function resolveClientAgreement(pool, project) {
   if (!quoteGroupId) return null
 
   const versionsRes = await pool.query(
-    `SELECT qv.id, qv.version_number, qv.status, qv.calculated_price, qv.sales_override_price, qv.draft_data_json,
+    `SELECT qv.id, qv.version_number, qv.status, qv.sales_override_price, qv.target_price, qv.draft_data_json,
             ps.id AS snapshot_id, ps.proposal_token, ps.snapshot_json
      FROM quote_versions qv
      LEFT JOIN LATERAL (
@@ -1458,12 +1323,13 @@ async function resolveClientAgreement(pool, project) {
       signatureImageDark: mergedDraft.signatureImageDark,
     }
 
-    const effectivePrice = Number(
-      activeAccepted.sales_override_price ??
-      activeAccepted.calculated_price ??
-      snapJson?.effectivePrice ??
-      0
-    )
+    const resolvedAgreementPricing = resolveQuotePricing({
+      draftData: mergedDraft,
+      salesOverridePrice: activeAccepted.sales_override_price,
+      targetPrice: activeAccepted.target_price,
+      fallbackTitle: snapJson?.quoteTitle || project.name,
+    })
+    const effectivePrice = resolvedAgreementPricing.final_price || Number(activeAccepted.sales_override_price ?? 0)
 
     active = {
       versionNumber: Number(activeAccepted.version_number),

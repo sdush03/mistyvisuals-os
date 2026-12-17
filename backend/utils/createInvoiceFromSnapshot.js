@@ -1,4 +1,5 @@
 const { pool } = require('../db')
+const { resolveQuotePricing, buildInvoiceLineItemsFromPricing } = require('./quotePricing')
 
 async function createInvoiceFromSnapshot(projectId, leadId, snapshotId, client) {
   // 1. Guard check
@@ -20,46 +21,29 @@ async function createInvoiceFromSnapshot(projectId, leadId, snapshotId, client) 
   const quoteVersionId = snapRes.rows[0].quote_version_id;
 
   // Fetch quote version
-  const qvRes = await client.query('SELECT quote_group_id, target_price, calculated_price, sales_override_price FROM quote_versions WHERE id = $1', [quoteVersionId]);
+  const qvRes = await client.query('SELECT quote_group_id, target_price, sales_override_price FROM quote_versions WHERE id = $1', [quoteVersionId]);
   const qv = qvRes.rows[0] || {};
 
-  // 3. Extract TOTAL AMOUNT (agreed discounted contract price takes priority)
-  let totalAmount = null;
-  
+  // 3. Extract TOTAL AMOUNT from Display Price / Discounted Price (never calculatedPrice)
   const draftData = snapshotJson.draftData || snapshotJson.draft_data || {};
-  
-  const selectedTierId = draftData.selectedTierId || draftData.tiers?.find(t => t.isPopular)?.id || draftData.tiers?.[0]?.id;
-  const tier = draftData.tiers?.find(t => t.id === selectedTierId) || draftData.tiers?.[0];
+  const pricing = resolveQuotePricing({
+    draftData,
+    salesOverridePrice: qv.sales_override_price ?? snapshotJson.salesOverridePrice,
+    targetPrice: snapshotJson.targetPrice ?? draftData.targetPrice ?? qv.target_price,
+    fallbackTitle: snapshotJson.quoteTitle || 'Contract Package',
+  });
 
-  if (tier) {
-    if (tier.discountedPrice != null && Number(tier.discountedPrice) > 0) {
-      totalAmount = Number(tier.discountedPrice);
-    } else if (tier.overridePrice != null && Number(tier.overridePrice) > 0) {
-      totalAmount = Number(tier.overridePrice);
-    } else if (tier.price != null && Number(tier.price) > 0) {
-      totalAmount = Number(tier.price);
-    }
-  }
-
-  if (totalAmount === null) {
-    const possibleTotals = [
-      qv.sales_override_price,
-      snapshotJson.salesOverridePrice,
+  let totalAmount = pricing.final_price;
+  if (!totalAmount || isNaN(totalAmount) || totalAmount <= 0) {
+    const legacyTotals = [
       snapshotJson.discountedTotal,
       draftData.discountedTotal,
       snapshotJson.finalPrice,
       draftData.finalPrice,
-      snapshotJson.targetPrice,
-      draftData.targetPrice,
-      qv.target_price,
       snapshotJson.totalAmount,
       draftData.totalAmount,
-      snapshotJson.calculatedPrice,
-      draftData.calculatedPrice,
-      qv.calculated_price
     ];
-
-    for (const t of possibleTotals) {
+    for (const t of legacyTotals) {
       const num = Number(t);
       if (!isNaN(num) && num > 0) {
         totalAmount = num;
@@ -67,8 +51,7 @@ async function createInvoiceFromSnapshot(projectId, leadId, snapshotId, client) 
       }
     }
   }
-  
-  if (totalAmount === null) totalAmount = 0;
+  if (!totalAmount || isNaN(totalAmount) || totalAmount < 0) totalAmount = 0;
 
   // Extract ADVANCE AMOUNT
   let advanceAmount = 0;
@@ -110,25 +93,10 @@ async function createInvoiceFromSnapshot(projectId, leadId, snapshotId, client) 
   // Calculate balance
   const balanceAmount = totalAmount - advanceAmount;
 
-  // Extract LINE ITEMS
-  const lineItems = [];
-  const items = snapshotJson.items || draftData.pricingItems || draftData.items || [];
-  for (const item of items) {
-    if (item.type === 'DELIVERABLE' || item.type === 'TEAM' || item.itemType === 'DELIVERABLE' || item.itemType === 'TEAM_ROLE') {
-      const amount = Number(item.price || item.rate || item.amount || item.unitPrice || item.totalPrice || 0);
-      const quantity = Number(item.quantity || item.qty || 1);
-      const description = item.title || item.name || item.label || 'Item';
-      
-      if (amount > 0) {
-        lineItems.push({ description, amount, quantity });
-      }
-    }
-  }
-
-  // Check for discount
-  const discountAmount = Number(snapshotJson.discount || draftData.discount || 0);
-  if (discountAmount > 0) {
-    lineItems.push({ description: 'Package Discount', amount: -discountAmount, quantity: 1 });
+  // Extract LINE ITEMS strictly from Display Price and Discounted Price (never item-level calculatedPrice)
+  const lineItems = buildInvoiceLineItemsFromPricing(pricing);
+  if (lineItems.length === 0 && totalAmount > 0) {
+    lineItems.push({ description: 'Signed Package', amount: totalAmount, quantity: 1 });
   }
 
   // 5. INSERT into invoices (with share_token for proforma sharing)

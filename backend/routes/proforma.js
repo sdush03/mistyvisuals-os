@@ -8,15 +8,16 @@ module.exports = async function(api, opts) {
     if (!token || token.length < 10) return reply.code(400).send({ error: 'Invalid token' })
 
     try {
-      const invR = await pool.query(`
-        SELECT i.id, i.lead_id, i.total_amount, i.advance_amount, i.balance_amount,
-               i.status, i.created_at, i.advance_paid, i.due_date,
-               l.name as lead_name, l.bride_name, l.groom_name,
-               l.phone_primary, l.email
-        FROM invoices i
-        JOIN leads l ON l.id = i.lead_id
-        WHERE i.share_token = $1
-      `, [token])
+      const invR = await pool.query(
+        `SELECT i.id, i.lead_id, i.project_id, i.total_amount, i.advance_amount, i.balance_amount,
+                i.status, i.created_at, i.advance_paid, i.due_date,
+                l.name as lead_name, l.bride_name, l.groom_name,
+                l.phone_primary, l.email
+         FROM invoices i
+         JOIN leads l ON l.id = i.lead_id
+         WHERE i.share_token = $1`,
+        [token]
+      )
 
       if (!invR.rows.length) return reply.code(404).send({ error: 'Not found' })
       const invoice = invR.rows[0]
@@ -60,7 +61,22 @@ module.exports = async function(api, opts) {
       const coupleName = bride && groom ? `${bride} & ${groom}` : invoice.lead_name
 
       const { reconcilePaymentSchedule } = require('../utils/reconcilePaymentSchedule')
-      const totalAmount = Number(invoice.total_amount || 0)
+      const { resolveProjectQuotePricing, buildInvoiceLineItemsFromPricing } = require('../utils/quotePricing')
+
+      let project = null
+      if (invoice.project_id || invoice.lead_id) {
+        const projRes = await pool.query(
+          `SELECT id, proposal_snapshot_id, quote_version_id, lead_id
+           FROM projects
+           WHERE id = $1 OR lead_id = $2
+           ORDER BY created_at DESC LIMIT 1`,
+          [invoice.project_id || null, invoice.lead_id || null]
+        )
+        project = projRes.rows[0] || null
+      }
+
+      const signedPricing = project ? await resolveProjectQuotePricing(pool, project, invoice) : null
+      const totalAmount = Number(signedPricing?.final_price > 0 ? signedPricing.final_price : (invoice.total_amount || 0))
       const rawSchedule = schedR.rows.map(r => ({
         label: r.label,
         percentage: r.percentage ? Number(r.percentage) : null,
@@ -70,11 +86,25 @@ module.exports = async function(api, opts) {
         status: r.status || 'pending',
       }))
       const paymentSchedule = totalAmount > 0 ? reconcilePaymentSchedule(rawSchedule, totalAmount) : rawSchedule
+      const totalPaid = paymentsR.rows.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0)
       let advanceAmount = Number(invoice.advance_amount || 0)
       let balanceAmount = Number(invoice.balance_amount || 0)
+      if (signedPricing?.final_price > 0 && Math.abs(Number(invoice.total_amount || 0) - totalAmount) > 1) {
+        balanceAmount = Math.max(0, totalAmount - totalPaid)
+      }
       if (paymentSchedule !== rawSchedule && rawSchedule.length > 0 && advanceAmount === Number(rawSchedule[0].amount || 0)) {
         advanceAmount = Number(paymentSchedule[0].amount || 0)
-        balanceAmount = Math.max(0, totalAmount - advanceAmount)
+        balanceAmount = Math.max(0, totalAmount - Math.max(totalPaid, invoice.advance_paid ? advanceAmount : 0))
+      }
+
+      let lineItems = itemsR.rows.map(r => ({
+        description: r.description,
+        amount: Number(r.amount || 0),
+        quantity: Number(r.quantity || 1),
+      }))
+      const lineItemsSum = lineItems.reduce((sum, li) => sum + li.amount * li.quantity, 0)
+      if (signedPricing && signedPricing.final_price > 0 && (lineItems.length === 0 || Math.abs(lineItemsSum - totalAmount) > 1)) {
+        lineItems = buildInvoiceLineItemsFromPricing(signedPricing)
       }
 
       return reply.send({
@@ -86,11 +116,7 @@ module.exports = async function(api, opts) {
         status: invoice.status,
         createdAt: invoice.created_at,
         firstEvent: eventR.rows[0] || null,
-        lineItems: itemsR.rows.map(r => ({
-          description: r.description,
-          amount: Number(r.amount || 0),
-          quantity: Number(r.quantity || 1),
-        })),
+        lineItems,
         paymentSchedule,
         paymentsReceived: paymentsR.rows.map(r => ({
           amount: Number(r.amount_paid || 0),
