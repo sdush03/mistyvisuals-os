@@ -548,12 +548,6 @@ const updateQuoteVersion = async (versionId, payload) => {
   assertLatestEditable(version)
   await assertNoOtherAcceptedGroup(version.quoteGroup?.leadId, version.quoteGroupId)
 
-  if (payload.salesOverridePrice !== undefined && payload.salesOverridePrice !== null) {
-    if (!payload.overrideReason || !String(payload.overrideReason).trim()) {
-      throwHttp(400, 'Override reason required when sales override is applied')
-    }
-  }
-
   const result = await repo.updateQuoteVersion(versionId, {
     status: version.status,
     salesOverridePrice: payload.salesOverridePrice ?? version.salesOverridePrice,

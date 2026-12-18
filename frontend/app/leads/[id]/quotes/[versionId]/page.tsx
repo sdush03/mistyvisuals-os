@@ -1098,17 +1098,15 @@ const QuoteBuilderPage = () => {
         }
       }
 
-      if (strictOverrideCheck || salesOverridePrice === null || String(draftToSave.overrideReason || '').trim()) {
-        const reqRes = await apiFetch(`/api/quote-versions/${versionId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ salesOverridePrice, overrideReason: draftToSave.overrideReason || null }),
-        })
-        const reqData = await reqRes.json().catch(() => null)
-        if (!reqRes.ok && strictOverrideCheck) {
-          throw new Error(reqData?.error || 'Failed to update quote override')
-        }
-        if (reqData && reqData.status) setQuoteStatus(reqData.status)
+      const reqRes = await apiFetch(`/api/quote-versions/${versionId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ salesOverridePrice }),
+      })
+      const reqData = await reqRes.json().catch(() => null)
+      if (!reqRes.ok && strictOverrideCheck) {
+        throw new Error(reqData?.error || 'Failed to update quote override')
       }
+      if (reqData && reqData.status) setQuoteStatus(reqData.status)
 
       const calcRes = await apiFetch(`/api/quote-versions/${versionId}/calculate`, { method: 'POST' })
       if (calcRes.ok) {

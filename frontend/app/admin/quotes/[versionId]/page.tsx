@@ -519,18 +519,12 @@ const PricingEditor = ({
             <span>Minimum: {formatMoney(pricingSummary.minimumPrice)}</span>
           </div>
         </div>
-        <div className="grid gap-3 md:grid-cols-2">
+        <div>
           <CurrencyInput
             className={inputClass}
             value={draft.overridePrice ?? ''}
             onChange={(val) => updateDraft({ overridePrice: val ? Number(val) : null })}
             placeholder="Override price"
-          />
-          <input
-            className={inputClass}
-            value={draft.overrideReason}
-            onChange={(e) => updateDraft({ overrideReason: e.target.value })}
-            placeholder="Override reason"
           />
         </div>
       </div>
